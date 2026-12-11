@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+Sony-PMCA-RE*/
+*.bin
+*.so
+*.ARW
+*.arw
+*.JPG
+*.jpg
+*.log

@@ -1,0 +1,7 @@
+# Required for rx1_ram_unlock.py (alongside Sony-PMCA-RE)
+pyusb>=1.2.1
+
+# Optional: only needed for verify_framing.py (ARW+JPEG framing verification)
+# rawpy>=0.20.0
+# Pillow>=10.0.0
+# numpy>=1.24.0
