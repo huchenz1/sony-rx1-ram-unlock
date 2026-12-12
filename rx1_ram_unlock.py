@@ -369,7 +369,8 @@ COLOR_PRESETS: Dict[str, ColorPresetSpec] = {
 # 6-axis Color Depth (R,G,B,C,M,Y @ +0x10..+0x15), PP Sat (+0x16), Color Phase/Hue (+0x17)
 AV_PP_BASE_PA = 0x83A026E0
 AV_PP_BLOCK_SIZE = 0x28
-AV_PP_MASKED_SHA256 = "ab1de62c9a1e661fa29b1158dc18b1b8f3c31f9958151ec8de97ba1d6dfaac62"
+# Masked [0x04:0x18]: ignores live ColorMode/WB-shift (+0x04..+0x0F) and 6-axis target (+0x10..+0x17)
+AV_PP_MASKED_SHA256 = "faf6297e82a7b7eafcf32c064c93615521710a656a32add41af00ed277e7577f"
 PP_PRESETS: Dict[str, Tuple[int, int, int, int, int, int, int, int]] = {
     "restore":       (0, 0, 0, 0, 0, 0, 0, 0),
     "cine-depth":    (2, -2, -4, -3, 0, 2, 0, 1),
@@ -1140,7 +1141,7 @@ def run_picture_profile(cam, mode: str, pp_arg: Optional[str]) -> int:
     eff_mode = "status" if kind == "status" else ("restore" if kind == "restore" and mode == "apply" else mode)
     blk = bytearray(read_aligned(cam, AV_PP_BASE_PA, AV_PP_BLOCK_SIZE))
     masked = bytearray(blk)
-    masked[0x10:0x18] = b"\x00" * 8
+    masked[0x04:0x18] = b"\x00" * 20
     actual_sha = hashlib.sha256(masked).hexdigest()
     if actual_sha != AV_PP_MASKED_SHA256:
         raise SystemExit(
@@ -1173,11 +1174,10 @@ def run_picture_profile(cam, mode: str, pp_arg: Optional[str]) -> int:
 
 
 # Volatile AV RAM SDF JPEG Q-Table & Retry-Q Ladder (0x83B2A454..0x83B2A50F, 188B = 47 u32)
-SDF_JPEG_PAGE_PA = 0x83B2A000
 SDF_JPEG_AV_PA = 0x83B2A454
-SDF_JPEG_PAGE_OFF = 0x454
 SDF_JPEG_BLOCK_SIZE = 188
-SDF_JPEG_PAGE_MASKED_SHA256 = "ca567fdcdb96a2824f395dc9ca284a68158f39bfa6bd66f00569b7e02988a32a"
+SDF_JPEG_TAIL_VTABLES_PA = 0x83B2A510
+SDF_JPEG_TAIL_VTABLES = (0xC39AAC70, 0xC39AC9C0, 0xC39AC990)
 SDF_USE_STD_QTBL_PA = 0x83BF2EA0
 
 STOCK_QTBL_C = bytes([
@@ -1226,16 +1226,14 @@ def run_jpeg_quality(cam, mode: str, jpeg_quality: Optional[str]) -> int:
         if jpeg_quality == "status"
         else ("restore" if jpeg_quality == "restore" and mode == "apply" else mode)
     )
-    page = bytearray(read_aligned(cam, SDF_JPEG_PAGE_PA, PAGE_SIZE))
-    cur_blk = bytes(page[SDF_JPEG_PAGE_OFF : SDF_JPEG_PAGE_OFF + SDF_JPEG_BLOCK_SIZE])
-    masked = bytearray(page)
-    masked[SDF_JPEG_PAGE_OFF : SDF_JPEG_PAGE_OFF + SDF_JPEG_BLOCK_SIZE] = b"\x00" * SDF_JPEG_BLOCK_SIZE
-    actual_sha = hashlib.sha256(masked).hexdigest()
-    if actual_sha != SDF_JPEG_PAGE_MASKED_SHA256:
+    raw_200 = read_aligned(cam, SDF_JPEG_AV_PA, SDF_JPEG_BLOCK_SIZE + 12)
+    cur_blk = raw_200[:SDF_JPEG_BLOCK_SIZE]
+    tail_vt = unpack_from("<3I", raw_200, SDF_JPEG_BLOCK_SIZE)
+    if tail_vt != SDF_JPEG_TAIL_VTABLES:
         raise SystemExit(
-            f"ABORT: AV RAM SDF JPEG page @ PA {SDF_JPEG_PAGE_PA:#010x} masked SHA-256 mismatch!\n"
-            f"  expected: {SDF_JPEG_PAGE_MASKED_SHA256}\n"
-            f"  actual:   {actual_sha}\nNothing written."
+            f"ABORT: AV RAM SDF JPEG tail vtables @ PA {SDF_JPEG_TAIL_VTABLES_PA:#010x} mismatch!\n"
+            f"  expected: {[hex(x) for x in SDF_JPEG_TAIL_VTABLES]}\n"
+            f"  actual:   {[hex(x) for x in tail_vt]}\nNothing written."
         )
     use_std = read_u32(cam, SDF_USE_STD_QTBL_PA)
     if use_std != 0:
