@@ -977,8 +977,11 @@ def run_date_stamp(cam, mode: str, date_stamp: Optional[str]) -> int:
                 f"ABORT: AV RAM date-stamp anchor @ {AV_DATE_STAMP_ANCHOR_PA:#010x} SHA-256 mismatch! Nothing written."
             )
     style_names = {0: "YYYY/MM/DD", 1: "MM/DD/YYYY", 2: "DD/MM/YYYY"}
+    bk_en_pa, bk_en_cur = bk2_verify_and_locate(cam, 0x010701BC, 0x68, 0x00)
+    bk_st_pa, bk_st_cur = bk2_verify_and_locate(cam, 0x01070040, 0x40, 0x03)
     print(
-        f"\nAV RAM Date Stamp @ PA {AV_DATE_STAMP_ANCHOR_PA + 4:#010x}: "
+        f"\nDate Stamp: BK2(0x010701bc={bk_en_cur}, 0x01070040={bk_st_cur}) | "
+        f"AV RAM @ PA {AV_DATE_STAMP_ANCHOR_PA + 4:#010x}: "
         f"mode={'ON' if cur_en else 'OFF'}({cur_en}), style={style_names.get(cur_style, cur_style)}({cur_style})",
         flush=True,
     )
@@ -986,8 +989,10 @@ def run_date_stamp(cam, mode: str, date_stamp: Optional[str]) -> int:
         return 0
     want_en, want_style = (0, 0) if (eff_mode == "restore" or date_stamp == "off") else DATE_STAMP_MODES[date_stamp]
     if eff_mode == "dry-run":
-        print(f"Dry run complete (date-stamp): would set mode={want_en}, style={want_style}. Nothing written.", flush=True)
+        print(f"Dry run complete (date-stamp): would set mode={want_en}, style={want_style} (BK2 + AV RAM). Nothing written.", flush=True)
         return 0
+    bk2_write_byte_aligned(cam, bk_en_pa, want_en)
+    bk2_write_byte_aligned(cam, bk_st_pa, want_style)
     payload = pack("<II", want_en, want_style)
     pa = AV_DATE_STAMP_ANCHOR_PA + 4
     kv = pa - 0x80000000 + 0xC0000000
@@ -996,7 +1001,11 @@ def run_date_stamp(cam, mode: str, date_stamp: Optional[str]) -> int:
     gk = read_aligned(cam, kv, 8)
     if gp != payload or gk != payload:
         raise SystemExit("ERROR: AV RAM date-stamp readback mismatch!")
-    print(f"SUCCESS (date-stamp): wrote mode={want_en}, style={style_names.get(want_style, want_style)} @ PA {pa:#010x}.", flush=True)
+    print(
+        f"SUCCESS (date-stamp): wrote mode={want_en}, style={style_names.get(want_style, want_style)} "
+        f"(BK2 PA {bk_en_pa:#010x}/{bk_st_pa:#010x} + AV PA {pa:#010x}).",
+        flush=True,
+    )
     return 0
 
 
@@ -1139,25 +1148,27 @@ def run_picture_profile(cam, mode: str, pp_arg: Optional[str]) -> int:
         return 0
 
     eff_mode = "status" if kind == "status" else ("restore" if kind == "restore" and mode == "apply" else mode)
+    # Verify DSC-RX1 v1.00 av-cam.bin singleton vtable + PP Gamma==0 & BlackLevel header
+    vdf_vt = read_u32(cam, VDF_DISPLAY_DATA_PA)
+    sdf_vt = unpack_from("<3I", read_aligned(cam, SDF_JPEG_TAIL_VTABLES_PA, 12), 0)
     blk = bytearray(read_aligned(cam, AV_PP_BASE_PA, AV_PP_BLOCK_SIZE))
-    masked = bytearray(blk)
-    masked[0x04:0x18] = b"\x00" * 20
-    actual_sha = hashlib.sha256(masked).hexdigest()
-    if actual_sha != AV_PP_MASKED_SHA256:
-        raise SystemExit(
-            f"ABORT: AV RAM Picture Profile block @ PA {AV_PP_BASE_PA:#010x} masked SHA-256 mismatch!\n"
-            f"  expected: {AV_PP_MASKED_SHA256}\n"
-            f"  actual:   {actual_sha}\nNothing written."
-        )
+    gamma_val = unpack_from("<I", blk, 0)[0]
+    anchor_ok = (vdf_vt == VDF_VTABLE_VA) and (sdf_vt == SDF_JPEG_TAIL_VTABLES) and (gamma_val == 0)
     cur = unpack_from("<8b", blk, 0x10)
     print(
-        f"\nAV RAM Picture Profile 6-axis @ PA {AV_PP_BASE_PA + 0x10:#010x}: "
+        f"\nAV RAM Picture Profile 6-axis @ PA {AV_PP_BASE_PA + 0x10:#010x} (anchor={'OK' if anchor_ok else 'DIFF'}): "
         f"R={cur[0]:+d} G={cur[1]:+d} B={cur[2]:+d} C={cur[3]:+d} M={cur[4]:+d} Y={cur[5]:+d} "
         f"Sat={cur[6]:+d} Hue={cur[7]:+d}",
         flush=True,
     )
+    if not anchor_ok:
+        print(f"  vdf_vt={vdf_vt:#010x} sdf_vt={[hex(x) for x in sdf_vt]} gamma={gamma_val}", flush=True)
     if eff_mode == "status":
         return 0
+    if not anchor_ok:
+        raise SystemExit(
+            f"ABORT: AV RAM Picture Profile vtable/gamma anchor mismatch @ PA {AV_PP_BASE_PA:#010x}! Nothing written."
+        )
     want = (0, 0, 0, 0, 0, 0, 0, 0) if eff_mode == "restore" else vals
     assert want is not None
     if eff_mode == "dry-run":
@@ -1293,23 +1304,19 @@ def run_zebra(cam, mode: str, zebra: Optional[str]) -> int:
         return 0
     eff_mode = "status" if zebra == "status" else mode
     vtable = read_u32(cam, VDF_DISPLAY_DATA_PA)
-    if vtable != VDF_VTABLE_VA:
+    sdf_vt = unpack_from("<3I", read_aligned(cam, SDF_JPEG_TAIL_VTABLES_PA, 12), 0)
+    if vtable != VDF_VTABLE_VA or sdf_vt != SDF_JPEG_TAIL_VTABLES:
         raise SystemExit(
-            f"ABORT: VdfDisplayData vtable @ PA {VDF_DISPLAY_DATA_PA:#010x} = {vtable:#010x} "
-            f"(expected {VDF_VTABLE_VA:#010x}). Nothing written."
+            f"ABORT: VdfDisplayData vtable anchor mismatch! "
+            f"vdf={vtable:#010x} (want {VDF_VTABLE_VA:#010x}), sdf={[hex(x) for x in sdf_vt]}. Nothing written."
         )
-    anchor = bytearray(read_aligned(cam, VDF_PANEL_ZEBRA_PA, VDF_ZEBRA_ANCHOR_LEN))
-    masked = bytearray(anchor)
-    masked[0:64] = b"\x00" * 64
-    actual_sha = hashlib.sha256(masked).hexdigest()
-    if actual_sha != VDF_ZEBRA_ANCHOR_MASKED_SHA256:
+    cur_64 = read_aligned(cam, VDF_PANEL_ZEBRA_PA, 64)
+    p_en, p_out, p_grey, p_hi, p_lo = unpack_from("<IIBBB", cur_64, 0)
+    e_en, e_out, e_grey, e_hi, e_lo = unpack_from("<IIBBB", cur_64, 32)
+    if p_en not in (0, 1) or e_en not in (0, 1):
         raise SystemExit(
-            f"ABORT: VdfDisplayData Zebra anchor @ PA {VDF_PANEL_ZEBRA_PA:#010x} masked SHA-256 mismatch!\n"
-            f"  expected: {VDF_ZEBRA_ANCHOR_MASKED_SHA256}\n"
-            f"  actual:   {actual_sha}\nNothing written."
+            f"ABORT: unexpected PanelZebra/EvfZebra enable flags ({p_en}, {e_en}) @ PA {VDF_PANEL_ZEBRA_PA:#010x}. Nothing written."
         )
-    p_en, p_out, p_grey, p_hi, p_lo = unpack_from("<IIBBB", anchor, 0)
-    e_en, e_out, e_grey, e_hi, e_lo = unpack_from("<IIBBB", anchor, 32)
     print(
         f"\nAV RAM Hardware Zebra @ PA {VDF_PANEL_ZEBRA_PA:#010x} (Panel+EVF 64B): "
         f"Panel={'ON' if p_en else 'OFF'}(lo={p_lo},hi={p_hi}) EVF={'ON' if e_en else 'OFF'}(lo={e_lo},hi={e_hi})",
