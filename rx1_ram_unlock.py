@@ -339,6 +339,41 @@ COLOR_PRESETS: Dict[str, ColorPresetSpec] = {
         hs_movie=bytes.fromhex("eff70bf680808080050bd70e00000000f902e1f700000000"),
         camera_tips="Recommended in-slot tweaks: Contrast +1 or +2, Sharpness 0 or -1, DRO Lv1..Lv2.",
     ),
+    "bw-orange21": ColorPresetSpec(
+        key="bw-orange21",
+        description="Wratten #21 Orange optical-filter monochrome (57.5% R + 42.5% G + 0% B, smooth skin, classic street B&W).",
+        mtx=bytes.fromhex("4d02b30100004d02b30100004d02b3010000"),
+        hs_still=bytes.fromhex("d5c9eacc80808080021bd624000000000406dafa00000000"),
+        hs_movie=bytes.fromhex("eff70bf680808080050bd70e00000000f902e1f700000000"),
+        camera_tips="Recommended in-slot tweaks: Contrast +1, Sharpness 0, DRO Lv1..Lv2.",
+    ),
+    "bw-yellow8": ColorPresetSpec(
+        key="bw-yellow8",
+        description="Wratten #8 K2 Yellow optical-filter monochrome (34.9% R + 62.9% G + 2.2% B, natural sky & cloud separation).",
+        mtx=bytes.fromhex("650184021700650184021700650184021700"),
+        hs_still=bytes.fromhex("d5c9eacc80808080021bd624000000000406dafa00000000"),
+        hs_movie=bytes.fromhex("eff70bf680808080050bd70e00000000f902e1f700000000"),
+        camera_tips="Recommended in-slot tweaks: Contrast 0 or +1, Sharpness 0, DRO Lv2.",
+    ),
+    "bw-green11": ColorPresetSpec(
+        key="bw-green11",
+        description="Wratten #11 X1 Green optical-filter monochrome (17.7% R + 75.4% G + 6.9% B, sculpted portraits & luminous foliage).",
+        mtx=bytes.fromhex("b50004034700b50004034700b50004034700"),
+        hs_still=bytes.fromhex("d5c9eacc80808080021bd624000000000406dafa00000000"),
+        hs_movie=bytes.fromhex("eff70bf680808080050bd70e00000000f902e1f700000000"),
+        camera_tips="Recommended in-slot tweaks: Contrast +1, Sharpness 0, DRO Lv2.",
+    ),
+}
+
+# Hidden Picture Profile live color engine (AV 0x4066 @ 0x83A026E0..0x83A02707):
+# 6-axis Color Depth (R,G,B,C,M,Y @ +0x10..+0x15), PP Sat (+0x16), Color Phase/Hue (+0x17)
+AV_PP_BASE_PA = 0x83A026E0
+AV_PP_BLOCK_SIZE = 0x28
+AV_PP_MASKED_SHA256 = "ab1de62c9a1e661fa29b1158dc18b1b8f3c31f9958151ec8de97ba1d6dfaac62"
+PP_PRESETS: Dict[str, Tuple[int, int, int, int, int, int, int, int]] = {
+    "restore":       (0, 0, 0, 0, 0, 0, 0, 0),
+    "cine-depth":    (2, -2, -4, -3, 0, 2, 0, 1),
+    "film-portrait": (3, -1, -3, -2, 1, 2, -1, -1),
 }
 
 
@@ -964,6 +999,67 @@ def run_date_stamp(cam, mode: str, date_stamp: Optional[str]) -> int:
     return 0
 
 
+def parse_pp_spec(pp_arg: Optional[str]) -> Tuple[Optional[str], Optional[Tuple[int, ...]]]:
+    if not pp_arg:
+        return None, None
+    tok = pp_arg.strip().lower()
+    if tok == "status":
+        return "status", None
+    if tok in PP_PRESETS:
+        return tok, PP_PRESETS[tok]
+    parts = [p.strip() for p in tok.split(",")]
+    if len(parts) == 8:
+        try:
+            vals = tuple(int(x) for x in parts)
+        except ValueError:
+            raise SystemExit("ERROR: --pp custom values must be 8 signed integers: R,G,B,C,M,Y,Sat,Hue (each in -7..+7).")
+        if not all(-7 <= v <= 7 for v in vals):
+            raise SystemExit("ERROR: --pp values out of safe range [-7, +7].")
+        return "custom", vals
+    raise SystemExit(f"ERROR: invalid --pp '{pp_arg}'. Use: {', '.join(PP_PRESETS)}, status, or 8 ints R,G,B,C,M,Y,Sat,Hue.")
+
+
+def run_picture_profile(cam, mode: str, pp_arg: Optional[str]) -> int:
+    """Configure hidden Picture Profile 6-axis Color Depth + Hue/Sat in volatile AV RAM."""
+    kind, vals = parse_pp_spec(pp_arg)
+    if not kind:
+        return 0
+
+    eff_mode = "status" if kind == "status" else ("restore" if kind == "restore" and mode == "apply" else mode)
+    blk = bytearray(read_aligned(cam, AV_PP_BASE_PA, AV_PP_BLOCK_SIZE))
+    masked = bytearray(blk)
+    masked[0x10:0x18] = b"\x00" * 8
+    actual_sha = hashlib.sha256(masked).hexdigest()
+    if actual_sha != AV_PP_MASKED_SHA256:
+        raise SystemExit(
+            f"ABORT: AV RAM Picture Profile block @ PA {AV_PP_BASE_PA:#010x} masked SHA-256 mismatch!\n"
+            f"  expected: {AV_PP_MASKED_SHA256}\n"
+            f"  actual:   {actual_sha}\nNothing written."
+        )
+    cur = unpack_from("<8b", blk, 0x10)
+    print(
+        f"\nAV RAM Picture Profile 6-axis @ PA {AV_PP_BASE_PA + 0x10:#010x}: "
+        f"R={cur[0]:+d} G={cur[1]:+d} B={cur[2]:+d} C={cur[3]:+d} M={cur[4]:+d} Y={cur[5]:+d} "
+        f"Sat={cur[6]:+d} Hue={cur[7]:+d}",
+        flush=True,
+    )
+    if eff_mode == "status":
+        return 0
+    want = (0, 0, 0, 0, 0, 0, 0, 0) if eff_mode == "restore" else vals
+    assert want is not None
+    if eff_mode == "dry-run":
+        print(f"Dry run complete (pp): would write {want} to PA {AV_PP_BASE_PA + 0x10:#010x}. Nothing written.", flush=True)
+        return 0
+    payload = pack("<8b", *want)
+    pa = AV_PP_BASE_PA + 0x10
+    kv = pa - 0x80000000 + 0xC0000000
+    cam.writeMemory(pa, payload)
+    if read_aligned(cam, pa, 8) != payload or read_aligned(cam, kv, 8) != payload:
+        raise SystemExit("ERROR: AV RAM Picture Profile readback mismatch!")
+    print(f"SUCCESS (pp): wrote {kind} {want} @ PA {pa:#010x} (live 3D-LUT Color Depth + Hue).", flush=True)
+    return 0
+
+
 def verify_and_run(
     cam,
     mode: str,
@@ -973,13 +1069,15 @@ def verify_and_run(
     color_slot: str,
     rename_fl: bool = False,
     date_stamp: Optional[str] = None,
+    pp_arg: Optional[str] = None,
 ) -> int:
     rc1 = run_feature_patches(cam, mode, pgd_phys, selected_features)
     rc2 = run_color_pipeline(cam, mode, color_action, color_slot)
     rc3 = run_uxc_rename(cam, mode, pgd_phys, rename_fl)
     rc4 = run_date_stamp(cam, mode, date_stamp)
+    rc5 = run_picture_profile(cam, mode, pp_arg)
     print_av_cam_summary(cam)
-    return rc1 or rc2 or rc3 or rc4
+    return rc1 or rc2 or rc3 or rc4 or rc5
 
 
 def open_live_camera(driver_name: str):
@@ -1033,6 +1131,10 @@ def main() -> int:
         choices=("ymd", "mdy", "dmy", "off", "status"),
         help="Enable/disable hidden Retro Date Stamp in volatile AV RAM (0x406E/0x406F).",
     )
+    parser.add_argument(
+        "--pp",
+        help="Hidden Picture Profile 6-axis Color Depth + Hue/Sat in AV RAM (cine-depth, film-portrait, restore, status, or R,G,B,C,M,Y,Sat,Hue).",
+    )
     parser.add_argument("--pmca-dir", help="Path to Sony-PMCA-RE repository (or set PMCA_DIR env var).")
     parser.add_argument("--driver", default="libusb", choices=("libusb", "auto", "native"), help="PMCA USB driver (default: libusb).")
     parser.add_argument("--pgd", type=lambda x: int(x, 0), default=DEFAULT_PGD_PHYS, help="im.elf PGD physical address (default: 0x82be2000).")
@@ -1053,14 +1155,14 @@ def main() -> int:
 
     # If user explicitly runs `--restore --color-slot ...` without `--color`, don't touch color unless `--color` is given
     color_action = args.color
-    if not selected_features and not color_action and not args.rename_fl and not args.date_stamp:
+    if not selected_features and not color_action and not args.rename_fl and not args.date_stamp and not args.pp:
         raise SystemExit("ERROR: nothing selected.")
 
     if args.offline:
         if mode not in ("status", "dry-run"):
             raise SystemExit("ERROR: --offline only supports --status and --dry-run.")
         return verify_and_run(
-            OfflineCam(args.offline), mode, args.pgd, selected_features, color_action, args.color_slot, args.rename_fl, args.date_stamp
+            OfflineCam(args.offline), mode, args.pgd, selected_features, color_action, args.color_slot, args.rename_fl, args.date_stamp, args.pp
         )
 
     find_pmca(args.pmca_dir)
@@ -1114,7 +1216,7 @@ def main() -> int:
         auth.authenticate()
         try:
             rc = verify_and_run(
-                SonySenserCamera(device), mode, args.pgd, selected_features, color_action, args.color_slot, args.rename_fl, args.date_stamp
+                SonySenserCamera(device), mode, args.pgd, selected_features, color_action, args.color_slot, args.rename_fl, args.date_stamp, args.pp
             )
         finally:
             auth.stop()
