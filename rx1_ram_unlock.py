@@ -13,7 +13,9 @@ Supported RAW+JPEG pure-data features (--feature):
   - picture-effect      (14 words): All 11 single-frame Picture Effects in RAW+JPEG
                                     (multi-frame HDR Painting & Rich-tone Mono stay locked)
   - picture-effect-core (12 words): 9 core DMM-0x01 single-frame Picture Effects only
-  - all                 (26 words): teleconverter + picture-effect
+  - ciz                 (12 words): Clear Image Zoom 2x & Digital Zoom 4x in RAW+JPEG (incl. Zoom key feat 0x402)
+  - soft-skin           ( 3 words): Soft Skin Effect in RAW+JPEG
+  - all                 (35 words): teleconverter + picture-effect + ciz + soft-skin
 """
 from __future__ import annotations
 
@@ -49,31 +51,35 @@ class PatchWord:
 
 
 PAGE_FINGERPRINTS: Dict[Tuple[str, int], str] = {
-    ("libObj.so",    0xCF3000): "76dc549412a99d7e574bd0a037be900a397b8aa2a05a97e549aaee63456c15d2",
-    ("libObj.so",    0xCF6000): "d39d16f8b7d17b1fa1755048ad42abaafb3807a9ac01e3df899869819e6bb756",
+    ("libObj.so",    0xCF3000): "1beffd1fbfb048a95b4d1173a4289b93955a597f91597ee1536520517d87b7eb",
+    ("libObj.so",    0xCF6000): "8bedfb2e6062b4079533c95c9fbb160e8d972531acbf0babc8f04bf760c8a489",
     ("libSysDef.so", 0x029000): "5de73c954675a5d192b8fb949147c582fad1845ec572ce9f0bed73d864bd174e",
     ("libSysDef.so", 0x02A000): "859a56beab0e632156d41d4c2567816c9e478df220da74890d3e0fb24c46f936",
     ("libSysDef.so", 0x044000): "126797e7d0eb03c22a2a44cec844b2cd1fcbef6e66b47d04b2ce3f47851f483a",
+    ("libSysDef.so", 0x045000): "68698b4daf02f7c16d96b06ecb127e32575af5b6da78783a2fbb303fdfc13c00",
     ("libSysDef.so", 0x04F000): "7e172cfac69b3ee598fcba297084d27ab3639b6163205feab871007f59b28df8",
     ("libSysDef.so", 0x050000): "0934ab37dff535b084500c99f24fc34f40c394347892a54c8eeb2fd3b89b73c9",
+    ("libSysDef.so", 0x052000): "608d5e2ae90f50a4e8633358f70f5411729fce23c84fcd15f8f2bd215897b9a7",
     ("libSysDef.so", 0x057000): "3335bd57a9bda10c6757228630136ee1a6e9764086046a65965f42fcf1c69529",
+    ("libSysDef.so", 0x058000): "afce7fa581a1bf48c0deca015c5ff4a6dca3285d346eb3964f795d53e670f5e0",
+    ("libSysDef.so", 0x059000): "e3d4ba7c716b3f1abcafc04bcd3d052f3b14df4ce3009c4d8342878e2396317a",
     ("libSysDef.so", 0x05C000): "e93304fdfa1c69ef9d73c87723979a01c7d9b40b1d84fad62beece295bd8ea51",
 }
 
 ALL_PATCHES: List[PatchWord] = [
     # Smart Teleconverter (clean 12 words; removed misclassified feat 0x384 Rich-tone Mono)
-    PatchWord("libSysDef feat 0x157 (EZoom gate)",       ("teleconverter",), "libSysDef.so", 0x029E3C, LIBSYSDEF_VA + 0x031E3C, 0x00000038, 0x00000028),
-    PatchWord("libSysDef feat 0x159 (CIZ 0x5b)",         ("teleconverter",), "libSysDef.so", 0x02A074, LIBSYSDEF_VA + 0x032074, 0x00000018, 0x00000008),
-    PatchWord("libSysDef feat 0x15a (DZoom 0x5c)",       ("teleconverter",), "libSysDef.so", 0x02A190, LIBSYSDEF_VA + 0x032190, 0x00000018, 0x00000008),
+    PatchWord("libSysDef feat 0x157 (EZoom gate)",       ("teleconverter", "ciz"), "libSysDef.so", 0x029E3C, LIBSYSDEF_VA + 0x031E3C, 0x00000038, 0x00000028),
+    PatchWord("libSysDef feat 0x159 (CIZ 0x5b)",         ("teleconverter", "ciz"), "libSysDef.so", 0x02A074, LIBSYSDEF_VA + 0x032074, 0x00000018, 0x00000008),
+    PatchWord("libSysDef feat 0x15a (DZoom 0x5c)",       ("teleconverter", "ciz"), "libSysDef.so", 0x02A190, LIBSYSDEF_VA + 0x032190, 0x00000018, 0x00000008),
     PatchWord("libSysDef feat 0x15b (SZoom 0x5d)",       ("teleconverter",), "libSysDef.so", 0x02A2AC, LIBSYSDEF_VA + 0x0322AC, 0x00000018, 0x00000008),
-    PatchWord("libSysDef feat 0x2dd (EZoom UI)",         ("teleconverter",), "libSysDef.so", 0x044EE4, LIBSYSDEF_VA + 0x04CEE4, 0x00009818, 0x00009808),
+    PatchWord("libSysDef feat 0x2dd (EZoom UI)",         ("teleconverter", "ciz"), "libSysDef.so", 0x044EE4, LIBSYSDEF_VA + 0x04CEE4, 0x00009818, 0x00009808),
     PatchWord("libSysDef feat 0x38a (SmartTele)",        ("teleconverter",), "libSysDef.so", 0x050ED0, LIBSYSDEF_VA + 0x058ED0, 0x00800018, 0x00800008),
     PatchWord("libSysDef feat 0x432 (Smart 1.4x)",       ("teleconverter",), "libSysDef.so", 0x05C930, LIBSYSDEF_VA + 0x064930, 0x00800018, 0x00800008),
     PatchWord("libSysDef feat 0x433 (Smart 2.0x)",       ("teleconverter",), "libSysDef.so", 0x05CA4C, LIBSYSDEF_VA + 0x064A4C, 0x00800018, 0x00800008),
     PatchWord("libObj fn3(0x9798) parent 0x957b",        ("teleconverter",), "libObj.so",    0xCF6C5C, LIBOBJ_VA + 0xCF6C5C,    0x0000957B, 0x0000A00D),
     PatchWord("libObj fn4(0x957b) child 0x9798",         ("teleconverter",), "libObj.so",    0xCF3B00, LIBOBJ_VA + 0xCF3B00,    0x00009798, 0x0000957A),
-    PatchWord("libObj fn3(0x9533) parent 0x957b",        ("teleconverter",), "libObj.so",    0xCF6CF8, LIBOBJ_VA + 0xCF6CF8,    0x0000957B, 0x0000A00D),
-    PatchWord("libObj fn4(0x957b) child 0x9533",         ("teleconverter",), "libObj.so",    0xCF3B04, LIBOBJ_VA + 0xCF3B04,    0x00009533, 0x0000957A),
+    PatchWord("libObj fn3(0x9533) parent 0x957b",        ("teleconverter", "ciz"), "libObj.so",    0xCF6CF8, LIBOBJ_VA + 0xCF6CF8,    0x0000957B, 0x0000A00D),
+    PatchWord("libObj fn4(0x957b) child 0x9533",         ("teleconverter", "ciz"), "libObj.so",    0xCF3B04, LIBOBJ_VA + 0xCF3B04,    0x00009533, 0x0000957A),
 
     # Picture Effect (12w core DMM-0x01 + 2w heavy single-frame DMM-0x11 = 14w; multi-frame 0x383/0x384 stay locked)
     PatchWord("libSysDef feat 0x379 (PE main gate)",     ("picture-effect", "picture-effect-core"), "libSysDef.so", 0x04FBF4, LIBSYSDEF_VA + 0x057BF4, 0x00800018, 0x00800008),
@@ -91,10 +97,21 @@ ALL_PATCHES: List[PatchWord] = [
     PatchWord("libObj fn3(0x9754) parent 0x957b",        ("picture-effect", "picture-effect-core"), "libObj.so",    0xCF6B1C, LIBOBJ_VA + 0xCF6B1C,    0x0000957B, 0x0000A00D),
     PatchWord("libObj fn4(0x957b) child 0x9754",         ("picture-effect", "picture-effect-core"), "libObj.so",    0xCF3AF4, LIBOBJ_VA + 0xCF3AF4,    0x00009754, 0x0000957A),
 
+    # Clear Image Zoom & Digital Zoom (+6w over teleconverter)
+    PatchWord("libSysDef feat 0x39e (SuperRes gate)",    ("ciz",),       "libSysDef.so", 0x052500, LIBSYSDEF_VA + 0x05A500, 0x00000038, 0x00000028),
+    PatchWord("libSysDef feat 0x3fd (Zoom key gate 1)",  ("ciz",),       "libSysDef.so", 0x058E64, LIBSYSDEF_VA + 0x060E64, 0x00000018, 0x00000008),
+    PatchWord("libSysDef feat 0x3fe (Zoom key gate 2)",  ("ciz",),       "libSysDef.so", 0x058F80, LIBSYSDEF_VA + 0x060F80, 0x00000018, 0x00000008),
+    PatchWord("libSysDef feat 0x402 (Zoom UI precheck)", ("ciz",),       "libSysDef.so", 0x0593F0, LIBSYSDEF_VA + 0x0613F0, 0x00000018, 0x00000008),
+    PatchWord("libObj fn3(0x9789) parent 0x957b",        ("ciz",),       "libObj.so",    0xCF6D10, LIBOBJ_VA + 0xCF6D10,    0x0000957B, 0x0000A00D),
+    PatchWord("libObj fn4(0x957b) child 0x9789",         ("ciz",),       "libObj.so",    0xCF3B08, LIBOBJ_VA + 0xCF3B08,    0x00009789, 0x0000957A),
+    # Soft Skin Effect (3w)
+    PatchWord("libSysDef feat 0x2de (Soft Skin)",        ("soft-skin",), "libSysDef.so", 0x045000, LIBSYSDEF_VA + 0x04D000, 0x00009818, 0x00009808),
+    PatchWord("libObj fn3(0x963c) parent 0x957b",        ("soft-skin",), "libObj.so",    0xCF6DD8, LIBOBJ_VA + 0xCF6DD8,    0x0000957B, 0x0000A00D),
+    PatchWord("libObj fn4(0x957b) child 0x963c",         ("soft-skin",), "libObj.so",    0xCF3B0C, LIBOBJ_VA + 0xCF3B0C,    0x0000963C, 0x0000957A),
     PatchWord("libSysDef feat 0x384 (RichToneMono guard)", (), "libSysDef.so", 0x050828, LIBSYSDEF_VA + 0x058828, 0x00800018, 0x00800008, legacy_cleanup_only=True),
 ]
 
-VALID_FEATURES = ("teleconverter", "picture-effect", "picture-effect-core", "all")
+VALID_FEATURES = ("teleconverter", "picture-effect", "picture-effect-core", "ciz", "soft-skin", "all")
 class OfflineCam:
     """Read-only adapter over a flat RAM dump starting at physical 0x80000000."""
 
@@ -190,7 +207,7 @@ def parse_features(raw_specs: Sequence[str]) -> Set[str]:
             if tok not in VALID_FEATURES:
                 raise SystemExit(f"ERROR: unknown feature '{tok}'. Valid: {', '.join(VALID_FEATURES)}")
             if tok == "all":
-                out.update(("teleconverter", "picture-effect"))
+                out.update(("teleconverter", "picture-effect", "ciz", "soft-skin"))
             else:
                 out.add(tok)
     return out
