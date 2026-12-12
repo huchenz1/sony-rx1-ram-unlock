@@ -137,8 +137,8 @@ class ColorPresetSpec:
 # Exact 4 KiB page SHA-256 fingerprints for DSC-RX1 firmware 1.00
 # (computed over each stock 4096-byte page with ALL known PatchWord offsets on that page zeroed).
 PAGE_FINGERPRINTS: Dict[Tuple[str, int], str] = {
-    ("libObj.so",    0xCF3000): "1beffd1fbfb048a95b4d1173a4289b93955a597f91597ee1536520517d87b7eb",
-    ("libObj.so",    0xCF6000): "8bedfb2e6062b4079533c95c9fbb160e8d972531acbf0babc8f04bf760c8a489",
+    ("libObj.so",    0xCF3000): "783e29fb80a71ae006770aa52090ef08c8f1ca0e16ff5b30dbf25303e808cd8d",
+    ("libObj.so",    0xCF6000): "9498613159cf35c6ac47ae823bf29e33dae7ff3b883105946f7692e964e1033f",
     ("libSysDef.so", 0x029000): "5de73c954675a5d192b8fb949147c582fad1845ec572ce9f0bed73d864bd174e",
     ("libSysDef.so", 0x02A000): "859a56beab0e632156d41d4c2567816c9e478df220da74890d3e0fb24c46f936",
     ("libSysDef.so", 0x044000): "126797e7d0eb03c22a2a44cec844b2cd1fcbef6e66b47d04b2ce3f47851f483a",
@@ -147,7 +147,7 @@ PAGE_FINGERPRINTS: Dict[Tuple[str, int], str] = {
     ("libSysDef.so", 0x050000): "0934ab37dff535b084500c99f24fc34f40c394347892a54c8eeb2fd3b89b73c9",
     ("libSysDef.so", 0x052000): "608d5e2ae90f50a4e8633358f70f5411729fce23c84fcd15f8f2bd215897b9a7",
     ("libSysDef.so", 0x057000): "3335bd57a9bda10c6757228630136ee1a6e9764086046a65965f42fcf1c69529",
-    ("libSysDef.so", 0x058000): "afce7fa581a1bf48c0deca015c5ff4a6dca3285d346eb3964f795d53e670f5e0",
+    ("libSysDef.so", 0x058000): "0b953c9d3488179ae49c4ab6fa6e37d7545baa5478e3c05a5ac82718d49b1b5b",
     ("libSysDef.so", 0x059000): "e3d4ba7c716b3f1abcafc04bcd3d052f3b14df4ce3009c4d8342878e2396317a",
     ("libSysDef.so", 0x05C000): "e93304fdfa1c69ef9d73c87723979a01c7d9b40b1d84fad62beece295bd8ea51",
 }
@@ -201,6 +201,16 @@ ALL_PATCHES: List[PatchWord] = [
     PatchWord("libObj fn3(0x963c) parent 0x957b",        ("soft-skin",),           "libObj.so",    0xCF6DD8, LIBOBJ_VA + 0xCF6DD8,    0x0000957B, 0x0000A00D),
     PatchWord("libObj fn4(0x957b) child 0x963c",         ("soft-skin",),           "libObj.so",    0xCF3B0C, LIBOBJ_VA + 0xCF3B0C,    0x0000963C, 0x0000957A),
 
+    # Auto Portrait Framing in RAW+JPEG (4 words; serial DMM buffer verified)
+    PatchWord("libSysDef feat 0x3f6 (AutoFraming 1)",    ("auto-framing",),        "libSysDef.so", 0x0586A0, LIBSYSDEF_VA + 0x0606A0, 0x00C09EB8, 0x00C09EA8),
+    PatchWord("libSysDef feat 0x3f8 (AutoFraming 2)",    ("auto-framing",),        "libSysDef.so", 0x0588D8, LIBSYSDEF_VA + 0x0608D8, 0x00C09EB8, 0x00C09EA8),
+    PatchWord("libObj fn3(0x9868) parent 0x957b",        ("auto-framing",),        "libObj.so",    0xCF6E68, LIBOBJ_VA + 0xCF6E68,    0x0000957B, 0x0000A00D),
+    PatchWord("libObj fn4(0x957b) child 0x9868",         ("auto-framing",),        "libObj.so",    0xCF3B14, LIBOBJ_VA + 0xCF3B14,    0x00009868, 0x0000957A),
+
+    # Retro Date Stamp RAW+JPEG conflict unlink (2 words; pair with --date-stamp)
+    PatchWord("libObj fn3(0x970a) parent 0x957b",        ("date-stamp",),          "libObj.so",    0xCF6E54, LIBOBJ_VA + 0xCF6E54,    0x0000957B, 0x0000A00D),
+    PatchWord("libObj fn4(0x957b) child 0x970a",         ("date-stamp",),          "libObj.so",    0xCF3B10, LIBOBJ_VA + 0xCF3B10,    0x0000970A, 0x0000957A),
+
     # Legacy v1.0 cleanup guard: feat 0x384 is multi-frame Rich-tone Monochrome; never unlocked,
     # and automatically restored to stock 0x00800018 if previously patched by the v1.0 15-word script.
     PatchWord(
@@ -215,7 +225,17 @@ ALL_PATCHES: List[PatchWord] = [
     ),
 ]
 
-VALID_FEATURES = ("teleconverter", "picture-effect", "picture-effect-core", "ciz", "soft-skin", "all", "none")
+VALID_FEATURES = ("teleconverter", "picture-effect", "picture-effect-core", "ciz", "soft-skin", "auto-framing", "date-stamp", "all", "none")
+
+# Hidden Retro Date Stamp live AV RAM (AV 0x406E Mode @ 0x83A02A14, AV 0x406F Style @ 0x83A02A18)
+AV_DATE_STAMP_ANCHOR_PA = 0x83A02A10
+AV_DATE_STAMP_MASKED_SHA256 = "4cbbd8ca5215b8d161aec181a74b694f4e24b001d5b081dc0030ed797a8973e0"
+DATE_STAMP_MODES: Dict[str, Tuple[int, int]] = {
+    "off": (0, 0),
+    "ymd": (1, 0),  # YYYY/MM/DD
+    "mdy": (1, 1),  # MM/DD/YYYY
+    "dmy": (1, 2),  # DD/MM/YYYY
+}
 
 # Isolated Creative Style slots in AV RAM tables 0x00030001 (0xc3a0709c) & 0x00030008 (0xc3a08d9c)
 COLOR_SLOTS: Dict[str, ColorSlotSpec] = {
@@ -901,6 +921,49 @@ def run_uxc_rename(cam, mode: str, pgd_phys: int, rename_fl: bool) -> int:
     return 0
 
 
+def run_date_stamp(cam, mode: str, date_stamp: Optional[str]) -> int:
+    """Enable/disable hidden Retro Date Stamp directly in volatile AV RAM (0x406E / 0x406F)."""
+    if not date_stamp:
+        return 0
+
+    eff_mode = "status" if date_stamp == "status" else mode
+    anchor = bytearray(read_aligned(cam, AV_DATE_STAMP_ANCHOR_PA, 16))
+    cur_en, cur_style = unpack_from("<II", anchor, 4)
+    masked = bytearray(anchor)
+    masked[4:12] = b"\x00" * 8
+    actual_sha = hashlib.sha256(masked).hexdigest()
+    if actual_sha != AV_DATE_STAMP_MASKED_SHA256:
+        # Note: +0x00 is AutoFraming live flag (0 or 1); accept either 0 or 1 in first word
+        alt = bytearray(masked)
+        alt[0:4] = pack("<I", 1)
+        if hashlib.sha256(alt).hexdigest() != AV_DATE_STAMP_MASKED_SHA256:
+            raise SystemExit(
+                f"ABORT: AV RAM date-stamp anchor @ {AV_DATE_STAMP_ANCHOR_PA:#010x} SHA-256 mismatch! Nothing written."
+            )
+    style_names = {0: "YYYY/MM/DD", 1: "MM/DD/YYYY", 2: "DD/MM/YYYY"}
+    print(
+        f"\nAV RAM Date Stamp @ PA {AV_DATE_STAMP_ANCHOR_PA + 4:#010x}: "
+        f"mode={'ON' if cur_en else 'OFF'}({cur_en}), style={style_names.get(cur_style, cur_style)}({cur_style})",
+        flush=True,
+    )
+    if eff_mode == "status":
+        return 0
+    want_en, want_style = (0, 0) if (eff_mode == "restore" or date_stamp == "off") else DATE_STAMP_MODES[date_stamp]
+    if eff_mode == "dry-run":
+        print(f"Dry run complete (date-stamp): would set mode={want_en}, style={want_style}. Nothing written.", flush=True)
+        return 0
+    payload = pack("<II", want_en, want_style)
+    pa = AV_DATE_STAMP_ANCHOR_PA + 4
+    kv = pa - 0x80000000 + 0xC0000000
+    cam.writeMemory(pa, payload)
+    gp = read_aligned(cam, pa, 8)
+    gk = read_aligned(cam, kv, 8)
+    if gp != payload or gk != payload:
+        raise SystemExit("ERROR: AV RAM date-stamp readback mismatch!")
+    print(f"SUCCESS (date-stamp): wrote mode={want_en}, style={style_names.get(want_style, want_style)} @ PA {pa:#010x}.", flush=True)
+    return 0
+
+
 def verify_and_run(
     cam,
     mode: str,
@@ -909,12 +972,14 @@ def verify_and_run(
     color_action: Optional[str],
     color_slot: str,
     rename_fl: bool = False,
+    date_stamp: Optional[str] = None,
 ) -> int:
     rc1 = run_feature_patches(cam, mode, pgd_phys, selected_features)
     rc2 = run_color_pipeline(cam, mode, color_action, color_slot)
     rc3 = run_uxc_rename(cam, mode, pgd_phys, rename_fl)
+    rc4 = run_date_stamp(cam, mode, date_stamp)
     print_av_cam_summary(cam)
-    return rc1 or rc2 or rc3
+    return rc1 or rc2 or rc3 or rc4
 
 
 def open_live_camera(driver_name: str):
@@ -963,6 +1028,11 @@ def main() -> int:
         action="store_true",
         help="Rename Simplified Chinese Creative Style UI labels in live RAM (黄昏->FL, 红叶->FL2, 轻淡->FL3).",
     )
+    parser.add_argument(
+        "--date-stamp",
+        choices=("ymd", "mdy", "dmy", "off", "status"),
+        help="Enable/disable hidden Retro Date Stamp in volatile AV RAM (0x406E/0x406F).",
+    )
     parser.add_argument("--pmca-dir", help="Path to Sony-PMCA-RE repository (or set PMCA_DIR env var).")
     parser.add_argument("--driver", default="libusb", choices=("libusb", "auto", "native"), help="PMCA USB driver (default: libusb).")
     parser.add_argument("--pgd", type=lambda x: int(x, 0), default=DEFAULT_PGD_PHYS, help="im.elf PGD physical address (default: 0x82be2000).")
@@ -983,13 +1053,15 @@ def main() -> int:
 
     # If user explicitly runs `--restore --color-slot ...` without `--color`, don't touch color unless `--color` is given
     color_action = args.color
-    if not selected_features and not color_action and not args.rename_fl:
-        raise SystemExit("ERROR: nothing selected (--feature none, no --color, and no --rename-fl).")
+    if not selected_features and not color_action and not args.rename_fl and not args.date_stamp:
+        raise SystemExit("ERROR: nothing selected.")
 
     if args.offline:
         if mode not in ("status", "dry-run"):
             raise SystemExit("ERROR: --offline only supports --status and --dry-run.")
-        return verify_and_run(OfflineCam(args.offline), mode, args.pgd, selected_features, color_action, args.color_slot, args.rename_fl)
+        return verify_and_run(
+            OfflineCam(args.offline), mode, args.pgd, selected_features, color_action, args.color_slot, args.rename_fl, args.date_stamp
+        )
 
     find_pmca(args.pmca_dir)
     try:
@@ -1041,7 +1113,9 @@ def main() -> int:
         auth.start()
         auth.authenticate()
         try:
-            rc = verify_and_run(SonySenserCamera(device), mode, args.pgd, selected_features, color_action, args.color_slot, args.rename_fl)
+            rc = verify_and_run(
+                SonySenserCamera(device), mode, args.pgd, selected_features, color_action, args.color_slot, args.rename_fl, args.date_stamp
+            )
         finally:
             auth.stop()
         print("Camera exited service mode. You may now unplug USB (keep power ON) and shoot.", flush=True)
