@@ -83,10 +83,20 @@ COLOR_TABLE_MASKED_SHA256: Dict[str, str] = {
     "0x00030008": "025b158b498e21f70d1fabdffe575f7f1cf2a6544d32d73d73b1f82e7474f0b2",
 }
 
-# Master AWB parameter table 0x00030000 (1536B @ PA 0x83A06A9C; +0x1ef/+0x1fb Movie/Still B_max hard clamp)
+# Master AWB parameter table 0x00030000 (1536B @ PA 0x83A06A9C; +0x1ef/+0x1fb B_max clamp, +0x330..+0x337 nominal 5500K/2856K refs)
 AWB_T0_PA = 0x83A06A9C
 AWB_T0_VA = 0xC3A06A9C
-AWB_T0_MASKED_SHA256 = "d51a54b94ce12eabf402911805995e823895c65f5133ef07d3bff3d425e47b43"
+AWB_T0_MASKED_SHA256 = "a5ed50f072328012c6cb4da45ce779f8726937defc2549d854410f8fdd961fcb"
+
+# AWB base G-M (Green-Magenta) zero-point calibration in 0x00030000 +0x330..+0x337 (R55_nom, B55_nom, R28_nom, B28_nom).
+# Scaling all 4 nominal reference points uniformly by k linearly boosts R_gain & B_gain by ~k relative to G_gain in
+# 0xc3789894 -> 0xc378db78 across all color temperatures (<0.5% R/B color-temp drift) without touching per-unit 0x00030002!
+AWB_TINT_PRESETS: Dict[str, Tuple[Tuple[int, int, int, int], str]] = {
+    "stock": ((18040, 14492, 11120, 24960), "Factory RX1 G-M zero-point (0% shift)"),
+    "m1":    ((18762, 15072, 11565, 25958), "Gentle Magenta (~M1, +4.7% R/B vs G)"),
+    "m2":    ((19158, 15391, 11809, 26508), "Modern Sony Clean (~M2, +7.2% R/B vs G — cancels Gen-1 BIONZ green cast)"),
+    "m3":    ((19483, 15651, 12010, 26957), "Strong Magenta (~M2.5-M3, +9.4% R/B vs G)"),
+}
 
 # AWB tuning presets: (movie_9b @ +0x3ee..+0x3f6, still_9b @ +0x3f7..+0x3ff, t0_bmax @ +0x1ef/+0x1fb, description)
 AWB_PRESETS: Dict[str, Tuple[bytes, bytes, int, str]] = {
@@ -1478,12 +1488,11 @@ def bk2_locate_raw_byte(cam, bkid: int, expected_attr: int) -> Tuple[int, int]:
     return pa, read_aligned(cam, pa, 1)[0]
 
 
-def run_awb(cam, mode: str, awb: Optional[str]) -> int:
-    """Tune RX1 Auto White Balance pull-in / White Priority in volatile AV RAM (0x00030001/08 + 0x00030000)."""
-    if not awb:
+def run_awb(cam, mode: str, awb: Optional[str], awb_tint: Optional[str] = None) -> int:
+    """Tune RX1 Auto White Balance pull-in (0x00030001/08) and/or base G-M zero-point tint (0x00030000 +0x330)."""
+    if not awb and not awb_tint:
         return 0
-    eff_mode = "status" if awb == "status" else mode
-    target_key = "stock" if (eff_mode == "restore" or awb == "stock") else awb
+    eff_mode = "status" if (awb == "status" and not awb_tint) or (awb_tint == "status" and not awb) or (awb == "status" and awb_tint == "status") else mode
 
     # Verify 0x00030001 & 0x00030008 masked SHA-256
     t1_tables: Dict[str, bytearray] = {}
@@ -1499,11 +1508,12 @@ def run_awb(cam, mode: str, awb: Optional[str]) -> int:
             raise SystemExit(f"ABORT: AV RAM {tbl_name} @ PA {tbl_pa:#010x} masked SHA-256 mismatch! Nothing written.")
         t1_tables[tbl_name] = raw
 
-    # Verify 0x00030000 masked SHA-256
+    # Verify 0x00030000 masked SHA-256 (+0x1ef, +0x1fb, +0x330..+0x337)
     t0 = bytearray(read_aligned(cam, AWB_T0_PA, COLOR_TABLE_SIZE))
     t0_masked = bytearray(t0)
     t0_masked[0x1EF] = 0
     t0_masked[0x1FB] = 0
+    t0_masked[0x330:0x338] = b"\x00" * 8
     if hashlib.sha256(t0_masked).hexdigest() != AWB_T0_MASKED_SHA256:
         raise SystemExit(f"ABORT: AV RAM 0x00030000 @ PA {AWB_T0_PA:#010x} masked SHA-256 mismatch! Nothing written.")
 
@@ -1515,46 +1525,81 @@ def run_awb(cam, mode: str, awb: Optional[str]) -> int:
         if cur_mov == pm and cur_stl == ps and cur_bmax == pb:
             cur_name = k
             break
+
+    cur_nom = unpack_from("<4H", t0, 0x330)
+    cur_tint = "custom"
+    for tk, (tnom, _tdesc) in AWB_TINT_PRESETS.items():
+        if cur_nom == tnom:
+            cur_tint = tk
+            break
+
     print(
-        f"\nAuto White Balance (AWB): current={cur_name} | "
-        f"still(+0x3f7)={cur_stl.hex()} movie(+0x3ee)={cur_mov.hex()} B_max(+0x1fb)={cur_bmax:#04x}",
+        f"\nAuto White Balance (AWB): pullin={cur_name} | "
+        f"still(+0x3f7)={cur_stl.hex()} movie(+0x3ee)={cur_mov.hex()} B_max(+0x1fb)={cur_bmax:#04x}\n"
+        f"  Base G-M tint (0x00030000 +0x330): current={cur_tint} | nom55/28={cur_nom}",
         flush=True,
     )
     if eff_mode == "status":
         return 0
-    want_mov, want_stl, want_bmax, want_desc = AWB_PRESETS[target_key]
+
+    do_pullin = bool(awb and awb != "status")
+    do_tint = bool(awb_tint and awb_tint != "status")
+    target_key = "stock" if (eff_mode == "restore" or awb == "stock") else awb
+    target_tint = "stock" if (eff_mode == "restore" or awb_tint == "stock") else awb_tint
+
     if eff_mode == "dry-run":
-        print(
-            f"Dry run complete (awb): would apply '{target_key}' ({want_desc})\n"
-            f"  0x00030001/08 +0x3ee..+0x3ff = {(want_mov + want_stl).hex()} | 0x00030000 +0x1ef/+0x1fb = {want_bmax:#04x}. Nothing written.",
-            flush=True,
-        )
+        if do_pullin:
+            want_mov, want_stl, want_bmax, want_desc = AWB_PRESETS[target_key]
+            print(
+                f"Dry run complete (awb): would apply '{target_key}' ({want_desc})\n"
+                f"  0x00030001/08 +0x3ee..+0x3ff = {(want_mov + want_stl).hex()} | 0x00030000 +0x1ef/+0x1fb = {want_bmax:#04x}. Nothing written.",
+                flush=True,
+            )
+        if do_tint:
+            want_nom, want_tdesc = AWB_TINT_PRESETS[target_tint]
+            print(
+                f"Dry run complete (awb-tint): would apply '{target_tint}' ({want_tdesc})\n"
+                f"  0x00030000 +0x330..+0x337 = {want_nom}. Nothing written.",
+                flush=True,
+            )
         return 0
 
-    # Write 4-byte-aligned 20B range (+0x3ec..+0x3ff) in both 0x00030001 and 0x00030008
-    for tbl_name, tbl_va, tbl_pa in COLOR_TABLES:
-        raw = t1_tables[tbl_name]
-        raw[0x3EE:0x3F7] = want_mov
-        raw[0x3F7:0x400] = want_stl
-        chunk = bytes(raw[0x3EC:0x400])
-        cam.writeMemory(tbl_pa + 0x3EC, chunk)
-        if read_aligned(cam, tbl_pa + 0x3EC, len(chunk)) != chunk or read_aligned(cam, tbl_va + 0x3EC, len(chunk)) != chunk:
-            raise SystemExit(f"ERROR: AWB readback mismatch in {tbl_name}!")
+    if do_pullin:
+        want_mov, want_stl, want_bmax, want_desc = AWB_PRESETS[target_key]
+        for tbl_name, tbl_va, tbl_pa in COLOR_TABLES:
+            raw = t1_tables[tbl_name]
+            raw[0x3EE:0x3F7] = want_mov
+            raw[0x3F7:0x400] = want_stl
+            chunk = bytes(raw[0x3EC:0x400])
+            cam.writeMemory(tbl_pa + 0x3EC, chunk)
+            if read_aligned(cam, tbl_pa + 0x3EC, len(chunk)) != chunk or read_aligned(cam, tbl_va + 0x3EC, len(chunk)) != chunk:
+                raise SystemExit(f"ERROR: AWB readback mismatch in {tbl_name}!")
 
-    # Write 4-byte-aligned words for +0x1ef (+0x1ec..+0x1ef) and +0x1fb (+0x1f8..+0x1fb) in 0x00030000
-    t0[0x1EF] = want_bmax
-    t0[0x1FB] = want_bmax
-    for w_off in (0x1EC, 0x1F8):
-        w = bytes(t0[w_off : w_off + 4])
-        cam.writeMemory(AWB_T0_PA + w_off, w)
-        if read_aligned(cam, AWB_T0_PA + w_off, 4) != w or read_aligned(cam, AWB_T0_VA + w_off, 4) != w:
-            raise SystemExit(f"ERROR: AWB T0 readback mismatch @ +{w_off:#x}!")
+        t0[0x1EF] = want_bmax
+        t0[0x1FB] = want_bmax
+        for w_off in (0x1EC, 0x1F8):
+            w = bytes(t0[w_off : w_off + 4])
+            cam.writeMemory(AWB_T0_PA + w_off, w)
+            if read_aligned(cam, AWB_T0_PA + w_off, 4) != w or read_aligned(cam, AWB_T0_VA + w_off, 4) != w:
+                raise SystemExit(f"ERROR: AWB T0 readback mismatch @ +{w_off:#x}!")
 
-    print(
-        f"SUCCESS (awb): applied '{target_key}' ({want_desc}).\n"
-        f"  Affects live view, JPEG, and ARW AsShotNeutral immediately in Auto WB mode!",
-        flush=True,
-    )
+        print(
+            f"SUCCESS (awb): applied '{target_key}' ({want_desc}).\n"
+            f"  Affects live view, JPEG, and ARW AsShotNeutral immediately in Auto WB mode!",
+            flush=True,
+        )
+
+    if do_tint:
+        want_nom, want_tdesc = AWB_TINT_PRESETS[target_tint]
+        nom_bytes = pack("<4H", *want_nom)
+        cam.writeMemory(AWB_T0_PA + 0x330, nom_bytes)
+        if read_aligned(cam, AWB_T0_PA + 0x330, 8) != nom_bytes or read_aligned(cam, AWB_T0_VA + 0x330, 8) != nom_bytes:
+            raise SystemExit("ERROR: AWB tint readback mismatch @ 0x00030000 +0x330!")
+        print(
+            f"SUCCESS (awb-tint): applied '{target_tint}' ({want_tdesc}) — nom={want_nom}.\n"
+            f"  Reset in-menu WB Shift back to center (0, 0). Affects live view, JPEG, and ARW AsShotNeutral!",
+            flush=True,
+        )
     return 0
 
 
@@ -1686,6 +1731,7 @@ def verify_and_run(
     jpeg_quality: Optional[str] = None,
     zebra: Optional[str] = None,
     awb: Optional[str] = None,
+    awb_tint: Optional[str] = None,
     rec_limit: Optional[str] = None,
     video_bitrate: Optional[str] = None,
 ) -> int:
@@ -1697,7 +1743,7 @@ def verify_and_run(
     rc6 = run_bk2_settings(cam, mode, aspect, high_iso_nr, bracket, bracket_order)
     rc7 = run_jpeg_quality(cam, mode, jpeg_quality)
     rc8 = run_zebra(cam, mode, zebra)
-    rc9 = run_awb(cam, mode, awb)
+    rc9 = run_awb(cam, mode, awb, awb_tint)
     rc10 = run_rec_limit(cam, mode, rec_limit)
     rc11 = run_video_bitrate(cam, mode, video_bitrate)
     print_av_cam_summary(cam)
@@ -1795,6 +1841,11 @@ def main() -> int:
         help="Tune Auto White Balance pull-in & green-cast suppression (white=White Priority, balanced=Modern Sony, stock) in volatile AV RAM.",
     )
     parser.add_argument(
+        "--awb-tint",
+        choices=("m1", "m2", "m3", "stock", "status"),
+        help="Calibrate base G-M (Green-Magenta) WB zero-point in 0x00030000 +0x330 (m1=+4.7%%, m2=+7.2%% modern Sony clean, m3=+9.4%%, stock).",
+    )
+    parser.add_argument(
         "--rec-limit",
         choices=("off", "stock", "status"),
         help="Remove (13:01:00) or restore (00:29:50) the movie recording time limit via BK2 0x003c0373/74/75.",
@@ -1827,7 +1878,7 @@ def main() -> int:
     has_any = any((
         selected_features, color_action, args.rename_fl, args.date_stamp, args.pp,
         args.aspect, args.high_iso_nr, args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
-        args.awb, args.rec_limit, args.video_bitrate,
+        args.awb, args.awb_tint, args.rec_limit, args.video_bitrate,
     ))
     if not has_any:
         raise SystemExit("ERROR: nothing selected.")
@@ -1839,7 +1890,7 @@ def main() -> int:
             OfflineCam(args.offline), mode, args.pgd, selected_features, color_action, args.color_slot,
             args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
             args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
-            args.awb, args.rec_limit, args.video_bitrate,
+            args.awb, args.awb_tint, args.rec_limit, args.video_bitrate,
         )
 
     find_pmca(args.pmca_dir)
@@ -1896,7 +1947,7 @@ def main() -> int:
                 SonySenserCamera(device), mode, args.pgd, selected_features, color_action, args.color_slot,
                 args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
                 args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
-                args.awb, args.rec_limit, args.video_bitrate,
+                args.awb, args.awb_tint, args.rec_limit, args.video_bitrate,
             )
         finally:
             auth.stop()

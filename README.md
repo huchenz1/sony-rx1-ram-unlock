@@ -54,9 +54,9 @@ On Simplified Chinese UI (`string_simplifiedchinese.uxc`), dynamically resolves 
 | **`--date-stamp ymd \| mdy \| dmy \| off`** | **Hardware-verified** | Hidden **Retro Date Stamp** (`YYYY/MM/DD`, `MM/DD/YYYY`, `DD/MM/YYYY`) | Dual-synced `BK2` (`0x010701BC` / `0x01070040`) + AV RAM `0x406E`/`0x406F` (`PA 0x83A02A14`). No in-camera menu switch exists — disable via `--date-stamp off`. |
 | **`--pp cine-depth \| film-portrait \| R,G,B,C,M,Y,Sat,Hue`** | *Offline-verified* | Hidden **Sony Picture Profile 6-axis Color Depth** + Hue/Sat (`-7..+7`) | 100% volatile AV RAM (`PA 0x83A026F0`, 8B, anchored on `av-cam.bin` C++ vtable quad) feeding BIONZ's live 3D-LUT engine. |
 | **`--zebra 70..100+ \| off`** | **Hardware-verified** | Real-time **Hardware Zebra Stripes** (CXD4132 `0xF5045120` bit 20) | Syncs `BK2 0x010701B8` (`ZEBRA`), `0x010701B9` (`ZEBRA_LEVEL`, `0..7` = `70..100+`), `0x01070354` (`ZEBRA_OUT_DISP`) + AV RAM `OtherFunctionOn[5]` / `PanelZebra` / `VPH_ZEBRA`. Real-time diagonal zebra stripes verified live on RX1 LCD (`100+` IRE) and cleanly toggleable via `--zebra off`. |
-| **`--awb white \| balanced \| stock`** | *Offline-verified* | **Modern Sony AWB** (`white` = A7 III White Priority 100% pull-in 2430–7900 K; `balanced` = 87.5% pull-in + >60% less green cast) | 100% volatile AV RAM (`0x00030001`/`0x00030008` `+0x3ee..+0x3ff` & `0x00030000` `+0x1ef/+0x1fb`); affects Live View, JPEG, and ARW `AsShotNeutral` in Auto WB mode. |
-| **`--rec-limit off \| stock`** | *Offline-verified* | **Remove 29m50s Movie Recording Limit** (`00:29:50` → `13:01:00`) | Live `BK2` RAM (`0x003c0373/74/75`, `attr=0x00`, exact OpenMemories-Tweak keys). |
-| **`--video-bitrate boost \| high \| restore`** | *Offline-verified* | **H.264 Video Bitrate Boost** (`boost`: AVCHD PS 36M / FX 32M / MP4 20M; `high`: PS 42M / FX 38M / MP4 26M) | Pure-data volatile AV RAM (`AVCHD PQ` `PA 0x838F3A2C`, `MP4 PQ` `PA 0x838F3B28`, `MP4 FR` `PA 0x838F3D68`) with matched HRD NAL/CPB scaling. |
+| **`--awb white \| balanced \| stock`** & **`--awb-tint m1 \| m2 \| m3 \| stock`** | **Hardware-verified** | **Modern Sony AWB + Base Green-Cast Calibration** (`white` = A7 III White Priority 100% pull-in 2430–7900 K; `balanced` = 87.5% pull-in; `--awb-tint m2` = `+7.2%` R/B vs G zero-point calibration canceling Gen-1 BIONZ green tint) | Volatile AV RAM (`0x00030001`/`0x00030008` `+0x3ee..+0x3ff` & `0x00030000` `+0x1ef/+0x1fb`, `+0x330..+0x337`, zero touch on per-unit `0x00030002`); affects Live View, JPEG, and ARW `AsShotNeutral`. Also Route A persistable via `rx1_persist.py`! |
+| **`--rec-limit off \| stock`** | **Hardware-verified** | **Remove 29m50s Movie Recording Limit** (`00:29:50` → `13:01:00`) | Live `BK2` RAM (`0x003c0373/74/75`, `attr=0x00`, exact OpenMemories-Tweak keys). Also Route A persistable via `rx1_persist.py`! |
+| **`--video-bitrate boost \| high \| restore`** | **Hardware-verified** | **H.264 Video Bitrate Boost** (`boost`: AVCHD PS 36M / FX 32M / MP4 20M; `high`: PS 42M / FX 38M / MP4 26M) | Pure-data volatile AV RAM (`AVCHD PQ` `PA 0x838F3A2C`, `MP4 PQ` `PA 0x838F3B28`, `MP4 FR` `PA 0x838F3D68`) with matched HRD NAL/CPB scaling. |
 
 > **Disclaimer:** Strictly for **Sony DSC-RX1 firmware `1.00`**. The script aborts with zero writes if any ELF header, 4 KiB page SHA-256, or 1536B color table SHA-256 mismatches. Use at your own risk.
 
@@ -109,12 +109,19 @@ sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --restore --feature all
 
 If you want your unlocks and `FL / FL2 / FL3` film colors to **survive power-off and battery removal** (zero computer needed after setup), **`rx1_persist.py`** offers two hardware-verified persistence tiers via `Sony-PMCA-RE` `UpdaterShell` (`nflasha1`):
 
-### Route A — Color Science Only (`--backup-colors-only`, Very Low Risk)
-Writes the α7 V-fitted `FL / FL2 / FL3 (v2)` tables into Sony's unprotected `Backup.bin` ISP properties (`0x00030001` & `0x00030008`) via Sony's official kernel `Backup_write` + `Backup_sync_all`. Never touches `nflasha8` or `WBI1`.
+### Route A — `Backup.bin` Only (Colors, AWB, & Rec Limit — Very Low Risk)
+Writes to Sony's unprotected `Backup.bin` properties (`0x00030000`, `0x00030001`, `0x00030008`, `0x003c0373/74/75`) via Sony's official kernel `Backup_write` + `Backup_sync_all`. Never touches `nflasha8` or `WBI1`:
 ```bash
-sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --backup-colors-only --apply
-# Restore stock colors anytime:
-sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --backup-colors-only --restore
+# Persist α7 V-fitted FL / FL2 / FL3 (v2) film colors:
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --driver auto --backup-colors-only --apply
+
+# Persist Modern Sony AWB + Base Green-Cast Calibration + Unlimited Movie Recording (preserves FL/FL2/FL3!):
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --driver auto \
+  --awb balanced --awb-tint m2 --rec-limit off --apply --backup-dir ./backup_orig
+
+# Restore stock colors or stock AWB/rec-limit anytime:
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --driver auto --backup-colors-only --restore
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --driver auto --awb stock --awb-tint stock --rec-limit stock --restore
 ```
 
 ### Route C — Full Battery-Pull Persistence (`--stage` → `--verify-and-activate`, Hardware-Verified!)

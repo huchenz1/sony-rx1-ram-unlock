@@ -371,7 +371,8 @@ def build_fl_backup_table(base_tbl: bytes, mode: str) -> bytes:
             out[sl.hs_still_off : sl.hs_still_off + 24] = pr.hs_still
             out[sl.hs_movie_off : sl.hs_movie_off + 24] = pr.hs_movie
     res = bytes(out)
-    if mode == "restore" and sha256_hex(res) != BK_STOCK_SHA256:
+    stock_awb = ram_tool.AWB_PRESETS["stock"][0] + ram_tool.AWB_PRESETS["stock"][1]
+    if mode == "restore" and res[0x3EE:0x400] == stock_awb and sha256_hex(res) != BK_STOCK_SHA256:
         raise SystemExit("ABORT: restored Backup.bin table SHA-256 != stock!")
     return res
 
@@ -492,7 +493,158 @@ def run_backup_colors_only(mode: str, driver_name: str, backup_dir: Optional[Pat
         finally:
             backend.exit()
 
-    updaterShellCommand(model="DSC-RX1", driverName=driver_name, complete=on_ready)
+    drv_arg = None if driver_name == "auto" else driver_name
+    updaterShellCommand(model="DSC-RX1", driverName=drv_arg, complete=on_ready)
+    return 0
+
+
+def run_backup_tune(
+    mode: str,
+    driver_name: str,
+    backup_dir: Optional[Path],
+    awb: Optional[str],
+    awb_tint: Optional[str],
+    rec_limit: Optional[str],
+) -> int:
+    """Route A (Backup.bin only, zero nflasha8 touch): persist/restore AWB, AWB-tint, and movie rec-limit."""
+    from pmca.commands.usb import updaterShellCommand
+    from pmca.usb.usbshell import UpdaterShellBackend
+
+    def on_ready(device):
+        backend = UpdaterShellBackend(device)
+        backend.waitReady()
+        try:
+            print(f"=== Route A Backup.bin Tuning (UpdaterShell nflasha1, mode={mode}) ===", flush=True)
+            live: Dict[int, bytes] = {}
+            targets: Dict[int, bytes] = {}
+
+            need_t1 = bool(awb) or mode in ("status", "restore")
+            need_t0 = bool(awb or awb_tint) or mode in ("status", "restore")
+            need_rec = bool(rec_limit) or mode in ("status", "restore")
+
+            if need_t1:
+                for bkid in BK_TARGET_IDS:
+                    raw = backend.readBackup(bkid)
+                    if len(raw) != 1536:
+                        raise SystemExit(f"ABORT: Backup.bin {bkid:#010x} size {len(raw)} != 1536.")
+                    masked = bytearray(raw)
+                    for sl in ram_tool.COLOR_SLOTS.values():
+                        masked[sl.mtx_off : sl.mtx_off + 18] = b"\x00" * 18
+                        masked[sl.hs_still_off : sl.hs_still_off + 24] = b"\x00" * 24
+                        masked[sl.hs_movie_off : sl.hs_movie_off + 24] = b"\x00" * 24
+                    masked[0x3EE:0x400] = b"\x00" * 18
+                    if sha256_hex(bytes(masked)) != ram_tool.COLOR_TABLE_MASKED_SHA256["0x00030001"]:
+                        raise SystemExit(f"ABORT: Backup.bin {bkid:#010x} masked SHA-256 mismatch! Nothing written.")
+                    live[bkid] = raw
+
+            if need_t0:
+                raw0 = backend.readBackup(0x00030000)
+                if len(raw0) != 1536:
+                    raise SystemExit(f"ABORT: Backup.bin 0x00030000 size {len(raw0)} != 1536.")
+                m0 = bytearray(raw0)
+                m0[0x1EF] = 0
+                m0[0x1FB] = 0
+                m0[0x330:0x338] = b"\x00" * 8
+                if sha256_hex(bytes(m0)) != ram_tool.AWB_T0_MASKED_SHA256:
+                    raise SystemExit("ABORT: Backup.bin 0x00030000 masked SHA-256 mismatch! Nothing written.")
+                live[0x00030000] = raw0
+
+            if need_rec:
+                for bkid in (0x003C0373, 0x003C0374, 0x003C0375):
+                    rb = backend.readBackup(bkid)
+                    if len(rb) != 1:
+                        raise SystemExit(f"ABORT: Backup.bin {bkid:#010x} size {len(rb)} != 1.")
+                    live[bkid] = rb
+
+            # Report current Backup.bin state
+            if 0x00030001 in live and 0x00030000 in live:
+                cur_mov = live[0x00030001][0x3EE:0x3F7]
+                cur_stl = live[0x00030001][0x3F7:0x400]
+                cur_bmax = live[0x00030000][0x1FB]
+                cur_awb = next(
+                    (k for k, (pm, ps, pb, _) in ram_tool.AWB_PRESETS.items() if cur_mov == pm and cur_stl == ps and cur_bmax == pb),
+                    "custom",
+                )
+                cur_nom = unpack_from("<4H", live[0x00030000], 0x330)
+                cur_tint = next(
+                    (k for k, (tn, _) in ram_tool.AWB_TINT_PRESETS.items() if cur_nom == tn),
+                    "custom",
+                )
+                print(
+                    f"  Backup.bin AWB      : pullin={cur_awb} (B_max={cur_bmax:#04x}), tint={cur_tint} (nom={cur_nom})\n"
+                    f"  Backup.bin Colors   : [{describe_bk_table(live[0x00030001])}]",
+                    flush=True,
+                )
+            if 0x003C0373 in live:
+                h, m, s = live[0x003C0373][0], live[0x003C0374][0], live[0x003C0375][0]
+                print(f"  Backup.bin RecLimit : {h:02d}:{m:02d}:{s:02d}", flush=True)
+
+            if mode == "status":
+                print("Status complete (read-only). Nothing written.", flush=True)
+                return
+
+            if backup_dir:
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                ts = time.strftime("%Y%m%d-%H%M%S")
+                for bkid, raw in live.items():
+                    bp = backup_dir / f"pre_{mode}_{ts}_{bkid:08x}.bin"
+                    bp.write_bytes(raw)
+                print(f"  Saved {len(live)} pre-write Backup.bin snapshots to {backup_dir}", flush=True)
+
+            # Build targets (strict read-modify-write: preserves FL/FL2/FL3 color slots!)
+            eff_awb = "stock" if (mode == "restore" and (awb or not (awb_tint or rec_limit))) else awb
+            eff_tint = "stock" if (mode == "restore" and (awb_tint or not (awb or rec_limit))) else awb_tint
+            eff_rec = "stock" if (mode == "restore" and (rec_limit or not (awb or awb_tint))) else rec_limit
+
+            if eff_awb:
+                want_mov, want_stl, want_bmax, _ = ram_tool.AWB_PRESETS[eff_awb]
+                for bkid in BK_TARGET_IDS:
+                    out = bytearray(live[bkid])
+                    out[0x3EE:0x3F7] = want_mov
+                    out[0x3F7:0x400] = want_stl
+                    targets[bkid] = bytes(out)
+
+            if eff_awb or eff_tint:
+                out0 = bytearray(live[0x00030000])
+                if eff_awb:
+                    want_bmax = ram_tool.AWB_PRESETS[eff_awb][2]
+                    out0[0x1EF] = want_bmax
+                    out0[0x1FB] = want_bmax
+                if eff_tint:
+                    want_nom = ram_tool.AWB_TINT_PRESETS[eff_tint][0]
+                    pack_into("<4H", out0, 0x330, *want_nom)
+                targets[0x00030000] = bytes(out0)
+
+            if eff_rec:
+                vals = (0x00, 0x1D, 0x32) if eff_rec == "stock" else (0x0D, 0x01, 0x00)
+                for bkid, v in zip((0x003C0373, 0x003C0374, 0x003C0375), vals):
+                    targets[bkid] = bytes([v])
+
+            wrote = False
+            for bkid, tgt in targets.items():
+                if tgt != live[bkid]:
+                    backend.writeBackup(bkid, tgt)
+                    wrote = True
+            if wrote:
+                backend.syncBackup()
+
+            for bkid, want in targets.items():
+                got = backend.readBackup(bkid)
+                if got != want:
+                    raise SystemExit(f"ERROR: Backup.bin {bkid:#010x} readback mismatch!")
+                print(f"  OK {bkid:#010x} ({len(got)}B): sha256={sha256_hex(got)[:16]}...", flush=True)
+            print(
+                f"SUCCESS (Route A Backup.bin {mode}: awb={eff_awb or 'unchanged'}, "
+                f"awb_tint={eff_tint or 'unchanged'}, rec_limit={eff_rec or 'unchanged'}).\n"
+                f"  Note: FL/FL2/FL3 color tables in 0x00030001/08 were preserved intact.\n"
+                f"  Pull & re-insert battery once (cold boot) if WBI1 warm-boot snapshot cached previous values.",
+                flush=True,
+            )
+        finally:
+            backend.exit()
+
+    drv_arg = None if driver_name == "auto" else driver_name
+    updaterShellCommand(model="DSC-RX1", driverName=drv_arg, complete=on_ready)
     return 0
 
 
@@ -667,7 +819,8 @@ def run_route_c_live(
         finally:
             backend.exit()
 
-    updaterShellCommand(model="DSC-RX1", driverName=driver_name, complete=on_ready)
+    drv_arg = None if driver_name == "auto" else driver_name
+    updaterShellCommand(model="DSC-RX1", driverName=drv_arg, complete=on_ready)
     return 0
 
 
@@ -680,6 +833,9 @@ def main() -> int:
     ap.add_argument("--dump-bootloader", type=Path, help="Optional directory to dump OneNAND EXBL bootloader during --probe.")
     ap.add_argument("--backup-dir", type=Path, help="Optional directory to save pre-write Backup.bin copies (Route A).")
     ap.add_argument("--backup-colors-only", action="store_true", help="Route A only: persist/restore FL/FL2/FL3 v2 in Backup.bin without touching nflasha8.")
+    ap.add_argument("--awb", choices=("white", "balanced", "stock"), help="Route A: persist AWB pull-in preset to Backup.bin (0x00030001/08 + 0x00030000).")
+    ap.add_argument("--awb-tint", choices=("m1", "m2", "m3", "stock"), help="Route A: persist base G-M zero-point tint to Backup.bin (0x00030000 +0x330).")
+    ap.add_argument("--rec-limit", choices=("off", "stock"), help="Route A: persist movie recording time limit (off=13:01:00, stock=00:29:50) to Backup.bin.")
     ap.add_argument("--i-understand-no-button-recovery", action="store_true", help="Required safety acknowledgment for Route C NAND writes.")
 
     g = ap.add_mutually_exclusive_group(required=True)
@@ -704,8 +860,14 @@ def main() -> int:
         mode = "status" if args.status else ("restore" if args.restore else "apply")
         return run_backup_colors_only(mode, args.driver, args.backup_dir)
 
+    if args.awb or args.awb_tint or args.rec_limit:
+        if args.probe or args.stage or args.verify_and_activate:
+            raise SystemExit("ERROR: --awb/--awb-tint/--rec-limit are Route A (Backup.bin only); use --apply, --restore, or --status.")
+        mode = "status" if args.status else ("restore" if args.restore else "apply")
+        return run_backup_tune(mode, args.driver, args.backup_dir, args.awb, args.awb_tint, args.rec_limit)
+
     if args.status or args.apply:
-        raise SystemExit("ERROR: --status/--apply are for --backup-colors-only (Route A). For Route C use --probe, --stage, --verify-and-activate, or --restore.")
+        raise SystemExit("ERROR: --status/--apply are for Route A (--backup-colors-only or --awb/--awb-tint/--rec-limit). For Route C use --probe, --stage, --verify-and-activate, or --restore.")
     if not args.nflasha8:
         raise SystemExit("ERROR: Route C requires --nflasha8 /path/to/nflasha8.")
     if (args.stage or args.verify_and_activate) and not args.i_understand_no_button_recovery:

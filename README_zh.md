@@ -54,9 +54,9 @@
 | **`--date-stamp ymd \| mdy \| dmy \| off`** | **真机已验证** | 隐藏 **复古日期打印**（`YYYY/MM/DD`、`MM/DD/YYYY`、`DD/MM/YYYY`） | `BK2`（`0x010701BC` / `0x01070040`）+ AV RAM `0x406E`/`0x406F`（`PA 0x83A02A14`）双写同步；机内无菜单开关，关闭请用 `--date-stamp off`。 |
 | **`--pp cine-depth \| film-portrait \| R,G,B,C,M,Y,Sat,Hue`** | *离线已验证* | 隐藏 **专业 Picture Profile 6 轴色彩深度** + 饱和度/色相（`-7..+7`） | 100% 易失 AV RAM（`PA 0x83A026F0`, 8B，锚定 `av-cam.bin` 四虚表）直驱 BIONZ 3D-LUT。 |
 | **`--zebra 70..100+ \| off`** | **真机已验证** | 实时 **硬件斑马纹**（CXD4132 `0xF5045120` bit 20 硅片硬件） | 同步写入 `BK2 0x010701B8` (`ZEBRA`)、`0x010701B9` (`ZEBRA_LEVEL`, `0..7` = `70..100+`)、`0x01070354` (`ZEBRA_OUT_DISP`) + AV RAM `OtherFunctionOn[5]` / `PanelZebra` / `VPH_ZEBRA`。真机 LCD 已成功点亮实时斜向硬件斑马纹（`100+` IRE），随时可通过 `--zebra off` 关闭。 |
-| **`--awb white \| balanced \| stock`** | *离线已验证* | **现代索尼自动白平衡移植**（`white` = 白色优先 2430–7900 K 100% 拉白；`balanced` = 87.5% 拉白+砍掉 60%+ 绿偏） | 100% 易失 AV RAM（`0x00030001`/`0x00030008` `+0x3ee..+0x3ff` + `0x00030000` `+0x1ef/+0x1fb`），在自动白平衡下对取景、JPEG 直出和 ARW 原片白平衡同时生效。 |
-| **`--rec-limit off \| stock`** | *离线已验证* | **解除 29 分 50 秒单段录像限制**（`00:29:50` → `13:01:00`） | 动态 `BK2` 内存（`0x003c0373/74/75`, `attr=0x00`，与 OpenMemories-Tweak 键位一致）。 |
-| **`--video-bitrate boost \| high \| restore`** | *离线已验证* | **H.264 视频码率解锁**（`boost`：AVCHD PS 36M / FX 32M / MP4 20M；`high`：PS 42M / FX 38M / MP4 26M） | 100% 纯数据易失 AV RAM（`AVCHD PQ` `PA 0x838F3A2C`、`MP4 PQ` `PA 0x838F3B28`、`MP4 FR` `PA 0x838F3D68`），同步匹配 HRD NAL/CPB 缓冲区参数。 |
+| **`--awb white \| balanced \| stock`** 与 **`--awb-tint m1 \| m2 \| m3 \| stock`** | **真机已验证** | **现代索尼自动白平衡 + 底层去绿零点校准**（`white` = 白色优先 2430–7900 K 100% 拉白；`balanced` = 87.5% 拉白；`--awb-tint m2` = `+7.2%` R/B 相对 G 线性去绿，消除初代 BIONZ 底层绿偏） | 易失 AV RAM（`0x00030001`/`0x00030008` `+0x3ee..+0x3ff` + `0x00030000` `+0x1ef/+0x1fb`、`+0x330..+0x337`，完全不碰每机独立出厂标定 `0x00030002`），对取景、JPEG 直出与 ARW 原片白平衡同时生效；支持 `rx1_persist.py` 路线 A 永久固化。 |
+| **`--rec-limit off \| stock`** | **真机已验证** | **解除 29 分 50 秒单段录像限制**（`00:29:50` → `13:01:00`） | 动态 `BK2` 内存（`0x003c0373/74/75`, `attr=0x00`，与 OpenMemories-Tweak 键位一致）；支持 `rx1_persist.py` 路线 A 永久固化。 |
+| **`--video-bitrate boost \| high \| restore`** | **真机已验证** | **H.264 视频码率解锁**（`boost`：AVCHD PS 36M / FX 32M / MP4 20M；`high`：PS 42M / FX 38M / MP4 26M） | 100% 纯数据易失 AV RAM（`AVCHD PQ` `PA 0x838F3A2C`、`MP4 PQ` `PA 0x838F3B28`、`MP4 FR` `PA 0x838F3D68`），同步匹配 HRD NAL/CPB 缓冲区参数。 |
 
 > **免责声明**：本工具仅适用于 **Sony DSC-RX1 固件 1.00**。任何页表、ELF 头或 SHA-256 校验不匹配都会立即零写入中止。使用风险自负。
 
@@ -99,12 +99,19 @@ sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --restore --feature all
 
 如果你希望解锁功能与 `FL / FL2 / FL3` 色彩**脱离电脑、关机换电池永久保留**，`rx1_persist.py` 提供两套已真机验证的持久化路线（基于 `Sony-PMCA-RE` `UpdaterShell`）：
 
-### 路线 A — 仅永久化胶片色彩（`--backup-colors-only`，极低风险）
-通过索尼官方内核 `Backup_write` + `Backup_sync_all` 写入未保护的 `Backup.bin`（`0x00030001` & `0x00030008`），不触碰 `nflasha8` 或 `WBI1`：
+### 路线 A — 仅写 `Backup.bin`（胶片色彩 / AWB 白平衡 / 录像无限制，极低风险）
+通过索尼官方内核 `Backup_write` + `Backup_sync_all` 写入未保护的 `Backup.bin`（`0x00030000`、`0x00030001`、`0x00030008`、`0x003c0373/74/75`），**全程不触碰 `nflasha8` 或 `WBI1`**：
 ```bash
-sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --backup-colors-only --apply
-# 随时一键还原原厂色彩：
-sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --backup-colors-only --restore
+# 永久固化 α7 V 拟合 FL / FL2 / FL3 (v2) 胶片色彩：
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --driver auto --backup-colors-only --apply
+
+# 永久固化现代索尼 AWB + 底层 M2 去绿校准 + 13 小时无录像限制（完整保留 FL/FL2/FL3 色彩，并先自动备份原配置）：
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --driver auto \
+  --awb balanced --awb-tint m2 --rec-limit off --apply --backup-dir ./backup_orig
+
+# 随时一键还原原厂色彩或原厂 AWB/录像限制：
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --driver auto --backup-colors-only --restore
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --driver auto --awb stock --awb-tint stock --rec-limit stock --restore
 ```
 
 ### 路线 C — 全套拔电池永久化（`--stage` → `--verify-and-activate`，已真机实测通过！）
