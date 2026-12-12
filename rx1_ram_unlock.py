@@ -77,10 +77,83 @@ COLOR_TABLES: Tuple[Tuple[str, int, int], ...] = (
     ("0x00030008", 0xC3A08D9C, 0x83A08D9C),
 )
 
-# Exact masked 1536-byte SHA-256 of stock 0x00030001 & 0x00030008 (Sunset, Light, & Autumn slots zeroed)
+# Exact masked 1536-byte SHA-256 of stock 0x00030001 & 0x00030008 (Sunset, Light, Autumn slots + AWB pull-in 0x3ee..0x3ff zeroed)
 COLOR_TABLE_MASKED_SHA256: Dict[str, str] = {
-    "0x00030001": "80e8edb4426a98af4564d9c592bf83421bdfb44d2468b1c0e512a21041fb8b2b",
-    "0x00030008": "80e8edb4426a98af4564d9c592bf83421bdfb44d2468b1c0e512a21041fb8b2b",
+    "0x00030001": "025b158b498e21f70d1fabdffe575f7f1cf2a6544d32d73d73b1f82e7474f0b2",
+    "0x00030008": "025b158b498e21f70d1fabdffe575f7f1cf2a6544d32d73d73b1f82e7474f0b2",
+}
+
+# Master AWB parameter table 0x00030000 (1536B @ PA 0x83A06A9C; +0x1ef/+0x1fb Movie/Still B_max hard clamp)
+AWB_T0_PA = 0x83A06A9C
+AWB_T0_VA = 0xC3A06A9C
+AWB_T0_MASKED_SHA256 = "d51a54b94ce12eabf402911805995e823895c65f5133ef07d3bff3d425e47b43"
+
+# AWB tuning presets: (movie_9b @ +0x3ee..+0x3f6, still_9b @ +0x3f7..+0x3ff, t0_bmax @ +0x1ef/+0x1fb, description)
+AWB_PRESETS: Dict[str, Tuple[bytes, bytes, int, str]] = {
+    "stock": (
+        bytes.fromhex("01b033404aff103171"),
+        bytes.fromhex("01b0d0404a64103d7e"),
+        0x72,
+        "Factory RX1 AWB (68.8% indoor pull-in, 5020K cool clamp, asymmetric green attenuation, 2610K B_max)",
+    ),
+    "white": (
+        bytes.fromhex("01ffff0031ff10317e"),
+        bytes.fromhex("01ffff0031ff10317e"),
+        0x7E,
+        "White Priority (A7 III / RX1R III style: 100% neutralization 2430K-7900K, zero green attenuation)",
+    ),
+    "balanced": (
+        bytes.fromhex("01e0331835ff08317e"),
+        bytes.fromhex("01e0e818356e08317e"),
+        0x7E,
+        "Balanced Modern Sony (87.5% indoor pull-in, 2680K-6500K neutral deadband, >60% less green cast, 7900K cool floor)",
+    ),
+}
+
+# Video H.264 / AVCHD / MP4 bitrate tables in volatile AV RAM (SetInitializeMovieParam @ 0xC349B228)
+VIDEO_AVCHD_PQ_PA = 0x838F3A2C  # 7 x 36B = 252B (idx 4=17M FH, 5=24M FX, 6=28M PS)
+VIDEO_MP4_PQ_PA = 0x838F3B28    # 7 x 36B = 252B (idx 2=1440x1080 12M)
+VIDEO_MP4_FR_PA = 0x838F3D68    # 7 x 36B = 252B (HRD NAL/CPB for MP4 idx 0,1,3,4,5)
+VIDEO_TBL_SIZE = 252
+VIDEO_AVCHD_PQ_MASKED_SHA256 = "5dba91a564144d1548b595922a0ad808c9fb50c5d14f0627f16497c17beeb34b"
+VIDEO_MP4_PQ_MASKED_SHA256 = "03af785cb71de161aea2de81bfa1b87a876c112a009d27117dd43da0cb1e1c9f"
+VIDEO_MP4_FR_MASKED_SHA256 = "bd3fe72b2b642b95f93f268c0217fa13b1dd96bbb302c17198834035d95194c8"
+
+# Video bitrate presets:
+#   avchd: {row_idx: (target_br, nal_s, cpb_s, nal_v1, cpb_v1)}
+#   mp4_br: target_br for MP4 PQ idx 2
+#   mp4_hrd: (nal_s, cpb_s, nal_v1, cpb_v1) for MP4 FR idx 0,1,3,4,5
+VIDEO_BITRATE_PRESETS: Dict[str, Dict[str, object]] = {
+    "stock": {
+        "desc": "Factory (AVCHD PS 25M / FX 21.1M / FH 15.3M; MP4 12M)",
+        "avchd": {
+            4: (15_309_952, 4, 3, 0x3D08, 0x22550),
+            5: (21_099_968, 5, 3, 0x29F5, 0x2DC6B),
+            6: (25_000_000, 5, 3, 0x3196, 0x3567D),
+        },
+        "mp4_br": 12_000_000,
+        "mp4_hrd": (4, 3, 0x3D08, 0x22550),
+    },
+    "boost": {
+        "desc": "Safe Daily Boost (AVCHD PS 36M / FX 32M / FH 24M; MP4 20M)",
+        "avchd": {
+            4: (24_000_000, 5, 3, 0x2FAE, 0x337F8),
+            5: (32_000_000, 5, 3, 0x3FE4, 0x44AA1),
+            6: (36_000_000, 5, 3, 0x4785, 0x4C4B3),
+        },
+        "mp4_br": 20_000_000,
+        "mp4_hrd": (5, 3, 0x29F5, 0x2DC6B),
+    },
+    "high": {
+        "desc": "High Bitrate (AVCHD PS 42M / FX 38M / FH 28M; MP4 26M — UHS-I card recommended)",
+        "avchd": {
+            4: (28_000_000, 5, 3, 0x3843, 0x3D08F),
+            5: (38_000_000, 5, 3, 0x4C4A, 0x501BC),
+            6: (42_000_000, 5, 3, 0x53EB, 0x57BCE),
+        },
+        "mp4_br": 26_000_000,
+        "mp4_hrd": (5, 3, 0x3566, 0x39386),
+    },
 }
 
 # Live Simplified Chinese UI string resource (string_simplifiedchinese.uxc mapped in im.elf)
@@ -711,6 +784,7 @@ def run_color_pipeline(cam, mode: str, color_action: Optional[str], slot_arg: st
             masked[sl.mtx_off : sl.mtx_off + 18] = b"\x00" * 18
             masked[sl.hs_still_off : sl.hs_still_off + 24] = b"\x00" * 24
             masked[sl.hs_movie_off : sl.hs_movie_off + 24] = b"\x00" * 24
+        masked[0x3EE:0x400] = b"\x00" * 18
         actual_sha = hashlib.sha256(masked).hexdigest()
         expected_sha = COLOR_TABLE_MASKED_SHA256[tbl_name]
         if actual_sha != expected_sha:
@@ -1382,6 +1456,219 @@ def run_zebra(cam, mode: str, zebra: Optional[str]) -> int:
     return 0
 
 
+def bk2_locate_raw_byte(cam, bkid: int, expected_attr: int) -> Tuple[int, int]:
+    """Locate a 1-byte BK2 key (including attr=0x00 keys without an adjacent factory default byte)."""
+    hdr = read_aligned(cam, BK2_RAM_PA, 0x20)
+    if hdr[0x0C:0x10] != b"BK2\x00" or hashlib.sha256(hdr).hexdigest() != BK2_HDR_SHA256:
+        raise SystemExit(f"ABORT: live BK2 header @ PA {BK2_RAM_PA:#010x} mismatch! Nothing written.")
+    reg, sub = bkid >> 16, bkid & 0xFFFF
+    reg_bytes = read_aligned(cam, BK2_RAM_PA + 0x100 + reg * 6, 6)
+    cnt, base_idx = unpack_from("<HI", reg_bytes, 0)
+    if sub >= cnt:
+        raise SystemExit(f"ABORT: BKID {bkid:#010x} out of range (cnt={cnt}). Nothing written.")
+    ent = read_aligned(cam, BK2_RAM_PA + 0xA06 + (base_idx + sub) * 5, 5)
+    attr = ent[0]
+    off = ent[1] | (ent[2] << 8) | (ent[3] << 16)
+    sz = ent[4]
+    if attr != expected_attr or sz != 1:
+        raise SystemExit(
+            f"ABORT: BKID {bkid:#010x} unexpected descriptor (attr={attr:#x} want {expected_attr:#x}, sz={sz}). Nothing written."
+        )
+    pa = BK2_RAM_PA + off
+    return pa, read_aligned(cam, pa, 1)[0]
+
+
+def run_awb(cam, mode: str, awb: Optional[str]) -> int:
+    """Tune RX1 Auto White Balance pull-in / White Priority in volatile AV RAM (0x00030001/08 + 0x00030000)."""
+    if not awb:
+        return 0
+    eff_mode = "status" if awb == "status" else mode
+    target_key = "stock" if (eff_mode == "restore" or awb == "stock") else awb
+
+    # Verify 0x00030001 & 0x00030008 masked SHA-256
+    t1_tables: Dict[str, bytearray] = {}
+    for tbl_name, _tbl_va, tbl_pa in COLOR_TABLES:
+        raw = bytearray(read_aligned(cam, tbl_pa, COLOR_TABLE_SIZE))
+        masked = bytearray(raw)
+        for sl in COLOR_SLOTS.values():
+            masked[sl.mtx_off : sl.mtx_off + 18] = b"\x00" * 18
+            masked[sl.hs_still_off : sl.hs_still_off + 24] = b"\x00" * 24
+            masked[sl.hs_movie_off : sl.hs_movie_off + 24] = b"\x00" * 24
+        masked[0x3EE:0x400] = b"\x00" * 18
+        if hashlib.sha256(masked).hexdigest() != COLOR_TABLE_MASKED_SHA256[tbl_name]:
+            raise SystemExit(f"ABORT: AV RAM {tbl_name} @ PA {tbl_pa:#010x} masked SHA-256 mismatch! Nothing written.")
+        t1_tables[tbl_name] = raw
+
+    # Verify 0x00030000 masked SHA-256
+    t0 = bytearray(read_aligned(cam, AWB_T0_PA, COLOR_TABLE_SIZE))
+    t0_masked = bytearray(t0)
+    t0_masked[0x1EF] = 0
+    t0_masked[0x1FB] = 0
+    if hashlib.sha256(t0_masked).hexdigest() != AWB_T0_MASKED_SHA256:
+        raise SystemExit(f"ABORT: AV RAM 0x00030000 @ PA {AWB_T0_PA:#010x} masked SHA-256 mismatch! Nothing written.")
+
+    cur_mov = bytes(t1_tables["0x00030001"][0x3EE:0x3F7])
+    cur_stl = bytes(t1_tables["0x00030001"][0x3F7:0x400])
+    cur_bmax = t0[0x1FB]
+    cur_name = "custom"
+    for k, (pm, ps, pb, _desc) in AWB_PRESETS.items():
+        if cur_mov == pm and cur_stl == ps and cur_bmax == pb:
+            cur_name = k
+            break
+    print(
+        f"\nAuto White Balance (AWB): current={cur_name} | "
+        f"still(+0x3f7)={cur_stl.hex()} movie(+0x3ee)={cur_mov.hex()} B_max(+0x1fb)={cur_bmax:#04x}",
+        flush=True,
+    )
+    if eff_mode == "status":
+        return 0
+    want_mov, want_stl, want_bmax, want_desc = AWB_PRESETS[target_key]
+    if eff_mode == "dry-run":
+        print(
+            f"Dry run complete (awb): would apply '{target_key}' ({want_desc})\n"
+            f"  0x00030001/08 +0x3ee..+0x3ff = {(want_mov + want_stl).hex()} | 0x00030000 +0x1ef/+0x1fb = {want_bmax:#04x}. Nothing written.",
+            flush=True,
+        )
+        return 0
+
+    # Write 4-byte-aligned 20B range (+0x3ec..+0x3ff) in both 0x00030001 and 0x00030008
+    for tbl_name, tbl_va, tbl_pa in COLOR_TABLES:
+        raw = t1_tables[tbl_name]
+        raw[0x3EE:0x3F7] = want_mov
+        raw[0x3F7:0x400] = want_stl
+        chunk = bytes(raw[0x3EC:0x400])
+        cam.writeMemory(tbl_pa + 0x3EC, chunk)
+        if read_aligned(cam, tbl_pa + 0x3EC, len(chunk)) != chunk or read_aligned(cam, tbl_va + 0x3EC, len(chunk)) != chunk:
+            raise SystemExit(f"ERROR: AWB readback mismatch in {tbl_name}!")
+
+    # Write 4-byte-aligned words for +0x1ef (+0x1ec..+0x1ef) and +0x1fb (+0x1f8..+0x1fb) in 0x00030000
+    t0[0x1EF] = want_bmax
+    t0[0x1FB] = want_bmax
+    for w_off in (0x1EC, 0x1F8):
+        w = bytes(t0[w_off : w_off + 4])
+        cam.writeMemory(AWB_T0_PA + w_off, w)
+        if read_aligned(cam, AWB_T0_PA + w_off, 4) != w or read_aligned(cam, AWB_T0_VA + w_off, 4) != w:
+            raise SystemExit(f"ERROR: AWB T0 readback mismatch @ +{w_off:#x}!")
+
+    print(
+        f"SUCCESS (awb): applied '{target_key}' ({want_desc}).\n"
+        f"  Affects live view, JPEG, and ARW AsShotNeutral immediately in Auto WB mode!",
+        flush=True,
+    )
+    return 0
+
+
+def run_rec_limit(cam, mode: str, rec_limit: Optional[str]) -> int:
+    """Remove or restore the 29m50s movie recording time limit via BK2 0x003c0373/74/75."""
+    if not rec_limit:
+        return 0
+    eff_mode = "status" if rec_limit == "status" else mode
+    h_pa, h_cur = bk2_locate_raw_byte(cam, 0x003C0373, 0x00)
+    m_pa, m_cur = bk2_locate_raw_byte(cam, 0x003C0374, 0x00)
+    s_pa, s_cur = bk2_locate_raw_byte(cam, 0x003C0375, 0x00)
+    print(
+        f"\nMovie Recording Time Limit (BK2 0x003c0373/74/75): "
+        f"current={h_cur:02d}:{m_cur:02d}:{s_cur:02d} (PA {h_pa:#010x}/{m_pa:#010x}/{s_pa:#010x})",
+        flush=True,
+    )
+    if eff_mode == "status":
+        return 0
+    if eff_mode == "restore" or rec_limit == "stock":
+        wh, wm, ws, lbl = 0x00, 0x1D, 0x32, "00:29:50 (stock)"
+    else:
+        wh, wm, ws, lbl = 0x0D, 0x01, 0x00, "13:01:00 (unlimited)"
+    if eff_mode == "dry-run":
+        print(f"Dry run complete (rec-limit): would set {lbl}. Nothing written.", flush=True)
+        return 0
+    bk2_write_byte_aligned(cam, h_pa, wh)
+    bk2_write_byte_aligned(cam, m_pa, wm)
+    bk2_write_byte_aligned(cam, s_pa, ws)
+    print(f"SUCCESS (rec-limit): set movie recording limit to {lbl}.", flush=True)
+    return 0
+
+
+def _mask_video_tables(avchd_pq: bytes, mp4_pq: bytes, mp4_fr: bytes) -> Tuple[str, str, str]:
+    b1 = bytearray(avchd_pq)
+    for idx in (4, 5, 6):
+        off = idx * 36
+        b1[off + 4 : off + 8] = b"\x00" * 4
+        b1[off + 20 : off + 36] = b"\x00" * 16
+    b2 = bytearray(mp4_pq)
+    b2[2 * 36 + 4 : 2 * 36 + 8] = b"\x00" * 4
+    b3 = bytearray(mp4_fr)
+    for idx in (0, 1, 3, 4, 5):
+        off = idx * 36
+        b3[off + 20 : off + 36] = b"\x00" * 16
+    return (
+        hashlib.sha256(b1).hexdigest(),
+        hashlib.sha256(b2).hexdigest(),
+        hashlib.sha256(b3).hexdigest(),
+    )
+
+
+def run_video_bitrate(cam, mode: str, video_bitrate: Optional[str]) -> int:
+    """Boost or restore H.264 AVCHD/MP4 video bitrate & HRD tables in volatile AV RAM."""
+    if not video_bitrate:
+        return 0
+    eff_mode = "status" if video_bitrate == "status" else mode
+    target_key = "stock" if (eff_mode == "restore" or video_bitrate == "restore") else video_bitrate
+
+    avchd_pq = bytearray(read_aligned(cam, VIDEO_AVCHD_PQ_PA, VIDEO_TBL_SIZE))
+    mp4_pq = bytearray(read_aligned(cam, VIDEO_MP4_PQ_PA, VIDEO_TBL_SIZE))
+    mp4_fr = bytearray(read_aligned(cam, VIDEO_MP4_FR_PA, VIDEO_TBL_SIZE))
+    s1, s2, s3 = _mask_video_tables(avchd_pq, mp4_pq, mp4_fr)
+    if (
+        s1 != VIDEO_AVCHD_PQ_MASKED_SHA256
+        or s2 != VIDEO_MP4_PQ_MASKED_SHA256
+        or s3 != VIDEO_MP4_FR_MASKED_SHA256
+    ):
+        raise SystemExit(
+            f"ABORT: AV RAM video bitrate table SHA-256 mismatch!\n"
+            f"  AVCHD_PQ={s1[:16]} MP4_PQ={s2[:16]} MP4_FR={s3[:16]}. Nothing written."
+        )
+
+    fh_br = unpack_from("<I", avchd_pq, 4 * 36 + 4)[0]
+    fx_br = unpack_from("<I", avchd_pq, 5 * 36 + 4)[0]
+    ps_br = unpack_from("<I", avchd_pq, 6 * 36 + 4)[0]
+    mp4_br = unpack_from("<I", mp4_pq, 2 * 36 + 4)[0]
+    print(
+        f"\nVideo Bitrate (AV RAM): AVCHD PS(60p)={ps_br/1e6:.1f}M, FX(24p/60i)={fx_br/1e6:.1f}M, "
+        f"FH={fh_br/1e6:.1f}M | MP4(1440x1080)={mp4_br/1e6:.1f}M",
+        flush=True,
+    )
+    if eff_mode == "status":
+        return 0
+
+    pr = VIDEO_BITRATE_PRESETS[target_key]
+    if eff_mode == "dry-run":
+        print(f"Dry run complete (video-bitrate): would apply '{target_key}' — {pr['desc']}. Nothing written.", flush=True)
+        return 0
+
+    for idx, (br, ns, cs, nv, cv) in pr["avchd"].items():
+        off = idx * 36
+        avchd_pq[off + 4 : off + 8] = pack("<I", br)
+        avchd_pq[off + 20 : off + 36] = pack("<4I", ns, cs, nv, cv)
+    mp4_pq[2 * 36 + 4 : 2 * 36 + 8] = pack("<I", pr["mp4_br"])
+    ns, cs, nv, cv = pr["mp4_hrd"]
+    hrd_bytes = pack("<4I", ns, cs, nv, cv)
+    for idx in (0, 1, 3, 4, 5):
+        off = idx * 36
+        mp4_fr[off + 20 : off + 36] = hrd_bytes
+
+    for label, pa, buf in (
+        ("AVCHD_PQ", VIDEO_AVCHD_PQ_PA, bytes(avchd_pq)),
+        ("MP4_PQ", VIDEO_MP4_PQ_PA, bytes(mp4_pq)),
+        ("MP4_FR", VIDEO_MP4_FR_PA, bytes(mp4_fr)),
+    ):
+        kv = pa - 0x80000000 + 0xC0000000
+        cam.writeMemory(pa, buf)
+        if read_aligned(cam, pa, VIDEO_TBL_SIZE) != buf or read_aligned(cam, kv, VIDEO_TBL_SIZE) != buf:
+            raise SystemExit(f"ERROR: {label} video bitrate readback mismatch!")
+
+    print(f"SUCCESS (video-bitrate): applied '{target_key}' — {pr['desc']}.", flush=True)
+    return 0
+
+
 def verify_and_run(
     cam,
     mode: str,
@@ -1398,6 +1685,9 @@ def verify_and_run(
     bracket_order: Optional[str] = None,
     jpeg_quality: Optional[str] = None,
     zebra: Optional[str] = None,
+    awb: Optional[str] = None,
+    rec_limit: Optional[str] = None,
+    video_bitrate: Optional[str] = None,
 ) -> int:
     rc1 = run_feature_patches(cam, mode, pgd_phys, selected_features)
     rc2 = run_color_pipeline(cam, mode, color_action, color_slot)
@@ -1407,8 +1697,11 @@ def verify_and_run(
     rc6 = run_bk2_settings(cam, mode, aspect, high_iso_nr, bracket, bracket_order)
     rc7 = run_jpeg_quality(cam, mode, jpeg_quality)
     rc8 = run_zebra(cam, mode, zebra)
+    rc9 = run_awb(cam, mode, awb)
+    rc10 = run_rec_limit(cam, mode, rec_limit)
+    rc11 = run_video_bitrate(cam, mode, video_bitrate)
     print_av_cam_summary(cam)
-    return rc1 or rc2 or rc3 or rc4 or rc5 or rc6 or rc7 or rc8
+    return rc1 or rc2 or rc3 or rc4 or rc5 or rc6 or rc7 or rc8 or rc9 or rc10 or rc11
 
 
 def open_live_camera(driver_name: str):
@@ -1496,6 +1789,21 @@ def main() -> int:
         choices=("70", "75", "80", "85", "90", "95", "100", "100+", "off", "status"),
         help="Enable/disable real-time Hardware Zebra Stripes (70..100+ IRE) via BK2 (0x010701B8/B9/0354) + AV RAM.",
     )
+    parser.add_argument(
+        "--awb",
+        choices=("white", "balanced", "stock", "status"),
+        help="Tune Auto White Balance pull-in & green-cast suppression (white=White Priority, balanced=Modern Sony, stock) in volatile AV RAM.",
+    )
+    parser.add_argument(
+        "--rec-limit",
+        choices=("off", "stock", "status"),
+        help="Remove (13:01:00) or restore (00:29:50) the movie recording time limit via BK2 0x003c0373/74/75.",
+    )
+    parser.add_argument(
+        "--video-bitrate",
+        choices=("boost", "high", "restore", "status"),
+        help="Boost H.264 AVCHD/MP4 video bitrate in volatile AV RAM (boost=36M PS/32M FX/20M MP4, high=42M PS/38M FX/26M MP4).",
+    )
     parser.add_argument("--pmca-dir", help="Path to Sony-PMCA-RE repository (or set PMCA_DIR env var).")
     parser.add_argument("--driver", default="libusb", choices=("libusb", "auto", "native"), help="PMCA USB driver (default: libusb).")
     parser.add_argument("--pgd", type=lambda x: int(x, 0), default=DEFAULT_PGD_PHYS, help="im.elf PGD physical address (default: 0x82be2000).")
@@ -1519,6 +1827,7 @@ def main() -> int:
     has_any = any((
         selected_features, color_action, args.rename_fl, args.date_stamp, args.pp,
         args.aspect, args.high_iso_nr, args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
+        args.awb, args.rec_limit, args.video_bitrate,
     ))
     if not has_any:
         raise SystemExit("ERROR: nothing selected.")
@@ -1530,6 +1839,7 @@ def main() -> int:
             OfflineCam(args.offline), mode, args.pgd, selected_features, color_action, args.color_slot,
             args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
             args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
+            args.awb, args.rec_limit, args.video_bitrate,
         )
 
     find_pmca(args.pmca_dir)
@@ -1586,6 +1896,7 @@ def main() -> int:
                 SonySenserCamera(device), mode, args.pgd, selected_features, color_action, args.color_slot,
                 args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
                 args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
+                args.awb, args.rec_limit, args.video_bitrate,
             )
         finally:
             auth.stop()

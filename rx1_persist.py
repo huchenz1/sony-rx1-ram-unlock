@@ -354,6 +354,7 @@ def build_fl_backup_table(base_tbl: bytes, mode: str) -> bytes:
         masked[sl.mtx_off : sl.mtx_off + 18] = b"\x00" * 18
         masked[sl.hs_still_off : sl.hs_still_off + 24] = b"\x00" * 24
         masked[sl.hs_movie_off : sl.hs_movie_off + 24] = b"\x00" * 24
+    masked[0x3EE:0x400] = b"\x00" * 18
     want_msha = ram_tool.COLOR_TABLE_MASKED_SHA256["0x00030001"]
     if sha256_hex(bytes(masked)) != want_msha:
         raise SystemExit("ABORT: Backup.bin color table masked SHA-256 mismatch! Nothing written.")
