@@ -20,8 +20,8 @@ Because Sony never released a public firmware update package for the original DS
 - **`ciz`** (+6 words, **hardware-verified**): **Clear Image Zoom (`1.0×–2.0×`, 35–70mm stepless)** & **Digital Zoom (`4×`)** in `RAW+JPEG`, including the custom **`Zoom`** button shortcut (`feat 0x402`).
 - **`picture-effect`** (14 words, **hardware-verified**): All **11 single-frame Picture Effects** in `RAW+JPEG` (Toy Camera, Pop Color, Posterization, Retro Photo, Soft High-key, Partial Color, High Contrast Mono, Soft Focus, Miniature, Watercolor, Illustration). Multi-frame **HDR Painting (`0x383`)** and **Rich-tone Mono (`0x384`)** remain safely locked; pure `RAW` (`0x643`) remains untouched. *(Use `picture-effect-core` for the 9 DMM-`0x01` single-frame effects only.)*
 - **`soft-skin`** (3 words, **hardware-verified**): **Soft Skin Effect** in `RAW+JPEG`.
-- **`auto-framing`** (+3 words, *offline-verified*): **Auto Portrait Framing** in `RAW+JPEG`.
-- **`date-stamp`** (+3 words, *offline-verified*): Unlocks **Date Stamp** conflict gates in `RAW+JPEG` (pair with `--date-stamp ymd|mdy|dmy`).
+- **`auto-framing`** (+3 words, **hardware-verified**): **Auto Portrait Framing** in `RAW+JPEG`.
+- **`date-stamp`** (+3 words, **hardware-verified**): Unlocks **Date Stamp** conflict gates in `RAW+JPEG` (pair with `--date-stamp ymd|mdy|dmy`).
 
 ### 2. Hardware ISP Film Color Science (`--color`, Live AV RAM `0x00030001` / `0x00030008`)
 Replaces up to 3 completely isolated Creative Style slots (**Sunset / Autumn Leaves / Light**) without touching Standard, Vivid, Portrait, Neutral, Landscape, or B&W. Live View and JPEG capture update immediately on unplugging USB (zero cache on 3×3 matrix!):
@@ -43,18 +43,17 @@ Replaces up to 3 completely isolated Creative Style slots (**Sunset / Autumn Lea
 ### 3. Live In-Camera Menu Renaming (`--rename-fl`, hardware-verified)
 On Simplified Chinese UI (`string_simplifiedchinese.uxc`), dynamically resolves pages `+0x2000` & `+0x3000` via `im.elf` PGD, verifies both 4 KiB masked SHA-256 hashes, and renames **`黄昏` → `FL`**, **`红叶` → `FL2`**, **`轻淡` → `FL3`** live on the camera LCD!
 
-### 4. Hidden Native Camera & ISP Features (Offline-Verified on 88 MB RAM Dump, Ready for Live Test)
-All verified against both unpacked DSC-RX1 v1.00 firmware and the live 88 MB RAM dump (`0 diffs` after full apply + restore):
+### 4. Hidden Native Camera & ISP Features (Live-Tested on DSC-RX1 v1.00)
 
-| Flag | What It Unlocks | RAM Mechanism & Notes |
-|---|---|---|
-| **`--aspect 1:1 \| 4:3 \| 3:2 \| 16:9`** | Native **`1:1` square (`4000×4000`, 16MP)** & **`4:3` (`5344×4000`, 21.4MP)** JPEGs alongside full 24MP ARW | Dynamic live `BK2` RAM (`0x01070012`); toggle mode dial once (`P↔A`) after unplugging USB to refresh LCD. |
-| **`--high-iso-nr off \| low \| normal \| high`** | True **`High ISO NR = OFF`** ISP bypass (eliminates high-ISO JPEG watercolor smearing) | Dynamic live `BK2` RAM (`0x01070107`) + volatile AV RAM `0x4019` sync (`0x83A029E8`). |
-| **`--bracket 0.3ev5 \| 0.5ev5 \| 0.7ev5 \| 1.0ev3 \| ...`** & **`--bracket-order m0p \| 0mp`** | Hidden **5-shot AE bracketing** (`0.3/0.5/0.7 EV × 5`), **`1.0 EV × 3`**, and **`-/0/+`** order | Dynamic live `BK2` RAM (`0x01070141`, `0x010700FE`); note `libbackup` may save `0x0107xxxx` user settings across normal power-off (reversible in camera menu or via `--restore`). |
-| **`--jpeg-quality boost \| restore`** | **Q98–99 Near-Lossless JPEG** (halves RX1's 188B SDF `QTBL_Y`/`QTBL_C` + refines `RetryQ` ladder) | 100% volatile AV RAM (`PA 0x83B2A454`, 188B); automatic `RetryQ` fallback prevents stream buffer overflow. |
-| **`--pp cine-depth \| film-portrait \| R,G,B,C,M,Y,Sat,Hue`** | Hidden **Sony Picture Profile 6-axis Color Depth** + Hue/Sat (`-7..+7`) | 100% volatile AV RAM (`PA 0x83A026F0`, 8B) feeding BIONZ's live 3D-LUT engine (note: PP Gamma/Knee/Black Gamma are stubbed on RX1 and intentionally untouched). |
-| **`--date-stamp ymd \| mdy \| dmy \| off`** | Hidden **Retro Date Stamp** (`YYYY/MM/DD`, `MM/DD/YYYY`, `DD/MM/YYYY`) | 100% volatile AV RAM `0x406E`/`0x406F` (`PA 0x83A02A14`). |
-| **`--zebra 95 \| 100 \| 100+ \| off`** *(experimental)* | Real-time **Hardware Zebra Stripes** (`PanelZebra` + `EvfZebra`) | 100% volatile AV RAM (`PA 0x83B2C4F8`, 64B); experimental because USB-exit display re-init may clear `PanelZebra[0]` on some camera states. |
+| Flag | Status | What It Unlocks | RAM Mechanism & Notes |
+|---|---|---|---|
+| **`--aspect 1:1 \| 4:3 \| 3:2 \| 16:9`** | **Hardware-verified** | Native **`1:1` square (`4000×4000`, 16MP)** & **`4:3` (`5344×4000`, 21.4MP)** JPEGs alongside full 24MP ARW | Dynamic live `BK2` RAM (`0x01070012`); toggle mode dial once (`P↔A`) after unplugging USB to refresh LCD. Return to `3:2` anytime in camera menu or via `--aspect 3:2`. |
+| **`--high-iso-nr off \| low \| normal \| high`** | **Hardware-verified** | True **`High ISO NR = OFF`** JPEG ISP bypass (ARW RAW is never affected by High ISO NR) | Dynamic live `BK2` RAM (`0x01070107`) + volatile AV RAM `0x4019` sync (`0x83A029E8`). |
+| **`--bracket 0.3ev5 \| 0.5ev5 \| 0.7ev5 \| 1.0ev3 \| ...`** & **`--bracket-order m0p \| 0mp`** | **Hardware-verified** | Hidden **5-shot AE bracketing** (`0.3/0.5/0.7 EV × 5`), **`1.0 EV × 3`**, and **`-/0/+`** order | Dynamic live `BK2` RAM (`0x01070141`, `0x010700FE`); note `libbackup` may save `0x0107xxxx` user settings across normal power-off (reversible in camera menu or via `--restore`). |
+| **`--jpeg-quality boost \| restore`** | **Hardware-verified** | **Q98–99 Near-Lossless JPEG** (halves RX1's 188B SDF `QTBL_Y`/`QTBL_C` + refines `RetryQ` ladder) | 100% volatile AV RAM (`PA 0x83B2A454`, 188B, anchored on 3 trailing C++ vtables); persists across shooting until battery pull. |
+| **`--date-stamp ymd \| mdy \| dmy \| off`** | **Hardware-verified** | Hidden **Retro Date Stamp** (`YYYY/MM/DD`, `MM/DD/YYYY`, `DD/MM/YYYY`) | Dual-synced `BK2` (`0x010701BC` / `0x01070040`) + AV RAM `0x406E`/`0x406F` (`PA 0x83A02A14`). No in-camera menu switch exists — disable via `--date-stamp off`. |
+| **`--pp cine-depth \| film-portrait \| R,G,B,C,M,Y,Sat,Hue`** | *Offline-verified* | Hidden **Sony Picture Profile 6-axis Color Depth** + Hue/Sat (`-7..+7`) | 100% volatile AV RAM (`PA 0x83A026F0`, 8B, anchored on `av-cam.bin` C++ vtable quad) feeding BIONZ's live 3D-LUT engine. |
+| **`--zebra 95 \| 100 \| 100+ \| off`** | *Experimental / WIP* | Real-time **Hardware Zebra Stripes** (`PanelZebra` + `EvfZebra`) | Writes cleanly to `PA 0x83B2C4F8` (64B), **not yet visible on LCD after USB exit** — `libObj.so`'s `ZebraStateMgr` / `OtherFunctionOn` likely resets the display overlay on USB exit. |
 
 > **Disclaimer:** Strictly for **Sony DSC-RX1 firmware `1.00`**. The script aborts with zero writes if any ELF header, 4 KiB page SHA-256, or 1536B color table SHA-256 mismatches. Use at your own risk.
 
