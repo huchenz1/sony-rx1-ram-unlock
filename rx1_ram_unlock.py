@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Sony DSC-RX1 (Firmware 1.00) RAM-Only Feature Unlocker.
+"""Sony DSC-RX1 (Firmware 1.00) RAM-Only Feature & Color Pipeline Unlocker.
 
 Pure-data, volatile RAM-only customization tool for Sony DSC-RX1 v1.00 via
 Sony-PMCA-RE `senser` MemoryDump:
-  - Zero executable code modified (100% pure-data tables)
+  - Zero executable code modified (100% pure-data tables & AV RAM parameters)
   - Zero flash writes (100% volatile RAM only)
   - Pulling the battery (~10s) or running --restore restores 100% stock firmware
   - Pure RAW mode retains its stock inhibits
@@ -13,9 +13,39 @@ Supported RAW+JPEG pure-data features (--feature):
   - picture-effect      (14 words): All 11 single-frame Picture Effects in RAW+JPEG
                                     (multi-frame HDR Painting & Rich-tone Mono stay locked)
   - picture-effect-core (12 words): 9 core DMM-0x01 single-frame Picture Effects only
-  - ciz                 (12 words): Clear Image Zoom 2x & Digital Zoom 4x in RAW+JPEG (incl. Zoom key feat 0x402)
+                                    (excludes heavy DMM-0x11 Watercolor & Illustration)
+  - ciz                 ( 9 words): Clear Image Zoom 2x & Digital Zoom 4x in RAW+JPEG
+                                    (+3 words on top of teleconverter)
   - soft-skin           ( 3 words): Soft Skin Effect in RAW+JPEG
-  - all                 (35 words): teleconverter + picture-effect + ciz + soft-skin
+  - all                 (32 words): teleconverter + picture-effect + ciz + soft-skin
+  - none                ( 0 words): Skip libSysDef/libObj patches (for --color only)
+
+Supported AV RAM Creative Style color presets (--color, --color-slot autumn|light):
+  - smoke-test : RGB cyclic hue swap (row sum == 1024, neutral gray preserved) for
+                 instant 0.1-second hardware ISP verification
+  - fl2-v1     : FL2-inspired subdued rich film look (softened reds/skin, deeper olive
+                 greens, filmic cyan-slate blues, neutral gray preserved)
+  - bw-red25a  : Tri-X / Red 25A optical-filter monochrome (75% R + 22% G + 3% B,
+                 strictly neutral zero-saturation monochrome)
+  - restore    : Restore the target Creative Style slot(s) to exact verified stock
+  - status     : Read-only verification and inspection of AV RAM color tables
+
+Safety verification (no Sony firmware files required):
+  1. Resolves every libSysDef.so / libObj.so VA dynamically through im.elf's ARM L1/L2 page table.
+  2. Verifies ELF magic headers at libSysDef.so, libMWF.so, and libObj.so.
+  3. Verifies every touched 4 KiB physical page against its exact masked stock SHA-256
+     fingerprint before writing a single byte.
+  4. Verifies both 1536-byte AV RAM Creative Style tables (0x00030001 / 0x00030008) against
+     their exact masked stock SHA-256 before writing any color preset.
+  5. Uses strictly 4-byte-aligned MemoryDump writes and verifies both physical (0x8...) and
+     kernel-virtual (0xC...) readback after writing.
+
+Usage examples:
+  sudo python3 rx1_ram_unlock.py --status --feature all --color status
+  sudo python3 rx1_ram_unlock.py --apply --feature teleconverter,picture-effect
+  sudo python3 rx1_ram_unlock.py --apply --feature none --color smoke-test --color-slot autumn
+  sudo python3 rx1_ram_unlock.py --apply --feature teleconverter,picture-effect --color fl2-v1 --color-slot autumn
+  sudo python3 rx1_ram_unlock.py --restore --feature all --color restore --color-slot both
 """
 from __future__ import annotations
 
@@ -27,15 +57,46 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from struct import pack, unpack_from
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 PAGE_SIZE = 0x1000
 DEFAULT_PGD_PHYS = 0x82BE2000
 
+# Fixed ELF load bases in im.elf on DSC-RX1 firmware 1.00
 LIBOBJ_VA = 0x40044000
 LIBMWF_VA = 0x411E0000
 LIBSYSDEF_VA = 0x41BC8000
+
+# Live av-cam.bin settings & ISP color tables (VA = PA + 0x40000000)
 AV_SETTINGS_BASE = 0xC3A025A4
+AV_ACTIVE_TBL_FLAG_VA = 0xC3BEE68F  # *(0xc3bee68c + 3): !=1 -> tbl0, ==1 -> tbl1
+
+COLOR_TABLE_SIZE = 1536
+COLOR_TABLES: Tuple[Tuple[str, int, int], ...] = (
+    ("0x00030001", 0xC3A0709C, 0x83A0709C),
+    ("0x00030008", 0xC3A08D9C, 0x83A08D9C),
+)
+
+# Exact masked 1536-byte SHA-256 of stock 0x00030001 & 0x00030008 (Sunset, Light, & Autumn slots zeroed)
+COLOR_TABLE_MASKED_SHA256: Dict[str, str] = {
+    "0x00030001": "80e8edb4426a98af4564d9c592bf83421bdfb44d2468b1c0e512a21041fb8b2b",
+    "0x00030008": "80e8edb4426a98af4564d9c592bf83421bdfb44d2468b1c0e512a21041fb8b2b",
+}
+
+# Live Simplified Chinese UI string resource (string_simplifiedchinese.uxc mapped in im.elf)
+UXC_ZH_VA = 0x44498000
+UXC_ZH_PAGES: Dict[int, str] = {
+    0x2000: "cf4a53ce8baee45a0bedc313297c572a1ecd91ede86bee1439aa009c3dfd8aff",
+    0x3000: "557df68e9cfdc8f452083592e6b5e11332eb5589db77132d5b708ae3cc7cd936",
+}
+# (label, page_offset, offset_within_page, stock_utf8, patched_utf8)
+UXC_ZH_FL_RENAMES: Tuple[Tuple[str, int, int, bytes, bytes], ...] = (
+    ("Light -> FL3",      0x2000, 0x940, "轻淡".encode("utf-8"), b"FL3\x00\x00\x00"),
+    ("Sunset(1) -> FL",   0x2000, 0x964, "黄昏".encode("utf-8"), b"FL\x00\x00\x00\x00"),
+    ("Autumn(1) -> FL2",  0x2000, 0x970, "红叶".encode("utf-8"), b"FL2\x00\x00\x00"),
+    ("Autumn(2) -> FL2",  0x2000, 0x9A4, "红叶".encode("utf-8"), b"FL2\x00\x00\x00"),
+    ("Sunset(CS) -> FL",  0x3000, 0x364, "黄昏".encode("utf-8"), b"FL\x00\x00\x00\x00"),
+)
 
 
 @dataclass(frozen=True)
@@ -50,6 +111,31 @@ class PatchWord:
     legacy_cleanup_only: bool = False
 
 
+@dataclass(frozen=True)
+class ColorSlotSpec:
+    key: str
+    display_name: str
+    enum_id: int
+    mtx_off: int
+    hs_still_off: int
+    hs_movie_off: int
+    stock_mtx: bytes
+    stock_hs_still: bytes
+    stock_hs_movie: bytes
+
+
+@dataclass(frozen=True)
+class ColorPresetSpec:
+    key: str
+    description: str
+    mtx: bytes
+    hs_still: bytes
+    hs_movie: bytes
+    camera_tips: str
+
+
+# Exact 4 KiB page SHA-256 fingerprints for DSC-RX1 firmware 1.00
+# (computed over each stock 4096-byte page with ALL known PatchWord offsets on that page zeroed).
 PAGE_FINGERPRINTS: Dict[Tuple[str, int], str] = {
     ("libObj.so",    0xCF3000): "1beffd1fbfb048a95b4d1173a4289b93955a597f91597ee1536520517d87b7eb",
     ("libObj.so",    0xCF6000): "8bedfb2e6062b4079533c95c9fbb160e8d972531acbf0babc8f04bf760c8a489",
@@ -66,20 +152,33 @@ PAGE_FINGERPRINTS: Dict[Tuple[str, int], str] = {
     ("libSysDef.so", 0x05C000): "e93304fdfa1c69ef9d73c87723979a01c7d9b40b1d84fad62beece295bd8ea51",
 }
 
+# All verified pure-data 32-bit patch words (32 active + 1 legacy v1.0 cleanup guard):
+#   - libSysDef.so (.data DefInh::sm_refTbl, VA bias +0x8000):
+#     Clears ONLY factor 0x644 (bit 4 = 0x10, RAW+JPEG); RAW-only factor 0x643 (bit 3 = 0x08) stays intact.
+#   - libObj.so (.rodata ObjCamera conflict tables fn3/fn4):
+#     Unlinks 0x957b (STILL_FILE_FORMAT) <-> selected feature parameter IDs by duplicating slot 0.
 ALL_PATCHES: List[PatchWord] = [
-    # Smart Teleconverter (clean 12 words; removed misclassified feat 0x384 Rich-tone Mono)
+    # Smart Teleconverter (clean 12 words) & shared EZoom gates
     PatchWord("libSysDef feat 0x157 (EZoom gate)",       ("teleconverter", "ciz"), "libSysDef.so", 0x029E3C, LIBSYSDEF_VA + 0x031E3C, 0x00000038, 0x00000028),
     PatchWord("libSysDef feat 0x159 (CIZ 0x5b)",         ("teleconverter", "ciz"), "libSysDef.so", 0x02A074, LIBSYSDEF_VA + 0x032074, 0x00000018, 0x00000008),
     PatchWord("libSysDef feat 0x15a (DZoom 0x5c)",       ("teleconverter", "ciz"), "libSysDef.so", 0x02A190, LIBSYSDEF_VA + 0x032190, 0x00000018, 0x00000008),
-    PatchWord("libSysDef feat 0x15b (SZoom 0x5d)",       ("teleconverter",), "libSysDef.so", 0x02A2AC, LIBSYSDEF_VA + 0x0322AC, 0x00000018, 0x00000008),
+    PatchWord("libSysDef feat 0x15b (SZoom 0x5d)",       ("teleconverter",),       "libSysDef.so", 0x02A2AC, LIBSYSDEF_VA + 0x0322AC, 0x00000018, 0x00000008),
     PatchWord("libSysDef feat 0x2dd (EZoom UI)",         ("teleconverter", "ciz"), "libSysDef.so", 0x044EE4, LIBSYSDEF_VA + 0x04CEE4, 0x00009818, 0x00009808),
-    PatchWord("libSysDef feat 0x38a (SmartTele)",        ("teleconverter",), "libSysDef.so", 0x050ED0, LIBSYSDEF_VA + 0x058ED0, 0x00800018, 0x00800008),
-    PatchWord("libSysDef feat 0x432 (Smart 1.4x)",       ("teleconverter",), "libSysDef.so", 0x05C930, LIBSYSDEF_VA + 0x064930, 0x00800018, 0x00800008),
-    PatchWord("libSysDef feat 0x433 (Smart 2.0x)",       ("teleconverter",), "libSysDef.so", 0x05CA4C, LIBSYSDEF_VA + 0x064A4C, 0x00800018, 0x00800008),
-    PatchWord("libObj fn3(0x9798) parent 0x957b",        ("teleconverter",), "libObj.so",    0xCF6C5C, LIBOBJ_VA + 0xCF6C5C,    0x0000957B, 0x0000A00D),
-    PatchWord("libObj fn4(0x957b) child 0x9798",         ("teleconverter",), "libObj.so",    0xCF3B00, LIBOBJ_VA + 0xCF3B00,    0x00009798, 0x0000957A),
+    PatchWord("libSysDef feat 0x38a (SmartTele)",        ("teleconverter",),       "libSysDef.so", 0x050ED0, LIBSYSDEF_VA + 0x058ED0, 0x00800018, 0x00800008),
+    PatchWord("libSysDef feat 0x432 (Smart 1.4x)",       ("teleconverter",),       "libSysDef.so", 0x05C930, LIBSYSDEF_VA + 0x064930, 0x00800018, 0x00800008),
+    PatchWord("libSysDef feat 0x433 (Smart 2.0x)",       ("teleconverter",),       "libSysDef.so", 0x05CA4C, LIBSYSDEF_VA + 0x064A4C, 0x00800018, 0x00800008),
+    PatchWord("libObj fn3(0x9798) parent 0x957b",        ("teleconverter",),       "libObj.so",    0xCF6C5C, LIBOBJ_VA + 0xCF6C5C,    0x0000957B, 0x0000A00D),
+    PatchWord("libObj fn4(0x957b) child 0x9798",         ("teleconverter",),       "libObj.so",    0xCF3B00, LIBOBJ_VA + 0xCF3B00,    0x00009798, 0x0000957A),
     PatchWord("libObj fn3(0x9533) parent 0x957b",        ("teleconverter", "ciz"), "libObj.so",    0xCF6CF8, LIBOBJ_VA + 0xCF6CF8,    0x0000957B, 0x0000A00D),
     PatchWord("libObj fn4(0x957b) child 0x9533",         ("teleconverter", "ciz"), "libObj.so",    0xCF3B04, LIBOBJ_VA + 0xCF3B04,    0x00009533, 0x0000957A),
+
+    # Clear Image Zoom & Digital Zoom extra (+6 words over teleconverter)
+    PatchWord("libSysDef feat 0x39e (SuperRes gate)",    ("ciz",),                 "libSysDef.so", 0x052500, LIBSYSDEF_VA + 0x05A500, 0x00000038, 0x00000028),
+    PatchWord("libSysDef feat 0x3fd (Zoom key gate 1)",  ("ciz",),                 "libSysDef.so", 0x058E64, LIBSYSDEF_VA + 0x060E64, 0x00000018, 0x00000008),
+    PatchWord("libSysDef feat 0x3fe (Zoom key gate 2)",  ("ciz",),                 "libSysDef.so", 0x058F80, LIBSYSDEF_VA + 0x060F80, 0x00000018, 0x00000008),
+    PatchWord("libSysDef feat 0x402 (Zoom UI precheck)", ("ciz",),                 "libSysDef.so", 0x0593F0, LIBSYSDEF_VA + 0x0613F0, 0x00000018, 0x00000008),
+    PatchWord("libObj fn3(0x9789) parent 0x957b",        ("ciz",),                 "libObj.so",    0xCF6D10, LIBOBJ_VA + 0xCF6D10,    0x0000957B, 0x0000A00D),
+    PatchWord("libObj fn4(0x957b) child 0x9789",         ("ciz",),                 "libObj.so",    0xCF3B08, LIBOBJ_VA + 0xCF3B08,    0x00009789, 0x0000957A),
 
     # Picture Effect (12w core DMM-0x01 + 2w heavy single-frame DMM-0x11 = 14w; multi-frame 0x383/0x384 stay locked)
     PatchWord("libSysDef feat 0x379 (PE main gate)",     ("picture-effect", "picture-effect-core"), "libSysDef.so", 0x04FBF4, LIBSYSDEF_VA + 0x057BF4, 0x00800018, 0x00800008),
@@ -97,21 +196,132 @@ ALL_PATCHES: List[PatchWord] = [
     PatchWord("libObj fn3(0x9754) parent 0x957b",        ("picture-effect", "picture-effect-core"), "libObj.so",    0xCF6B1C, LIBOBJ_VA + 0xCF6B1C,    0x0000957B, 0x0000A00D),
     PatchWord("libObj fn4(0x957b) child 0x9754",         ("picture-effect", "picture-effect-core"), "libObj.so",    0xCF3AF4, LIBOBJ_VA + 0xCF3AF4,    0x00009754, 0x0000957A),
 
-    # Clear Image Zoom & Digital Zoom (+6w over teleconverter)
-    PatchWord("libSysDef feat 0x39e (SuperRes gate)",    ("ciz",),       "libSysDef.so", 0x052500, LIBSYSDEF_VA + 0x05A500, 0x00000038, 0x00000028),
-    PatchWord("libSysDef feat 0x3fd (Zoom key gate 1)",  ("ciz",),       "libSysDef.so", 0x058E64, LIBSYSDEF_VA + 0x060E64, 0x00000018, 0x00000008),
-    PatchWord("libSysDef feat 0x3fe (Zoom key gate 2)",  ("ciz",),       "libSysDef.so", 0x058F80, LIBSYSDEF_VA + 0x060F80, 0x00000018, 0x00000008),
-    PatchWord("libSysDef feat 0x402 (Zoom UI precheck)", ("ciz",),       "libSysDef.so", 0x0593F0, LIBSYSDEF_VA + 0x0613F0, 0x00000018, 0x00000008),
-    PatchWord("libObj fn3(0x9789) parent 0x957b",        ("ciz",),       "libObj.so",    0xCF6D10, LIBOBJ_VA + 0xCF6D10,    0x0000957B, 0x0000A00D),
-    PatchWord("libObj fn4(0x957b) child 0x9789",         ("ciz",),       "libObj.so",    0xCF3B08, LIBOBJ_VA + 0xCF3B08,    0x00009789, 0x0000957A),
-    # Soft Skin Effect (3w)
-    PatchWord("libSysDef feat 0x2de (Soft Skin)",        ("soft-skin",), "libSysDef.so", 0x045000, LIBSYSDEF_VA + 0x04D000, 0x00009818, 0x00009808),
-    PatchWord("libObj fn3(0x963c) parent 0x957b",        ("soft-skin",), "libObj.so",    0xCF6DD8, LIBOBJ_VA + 0xCF6DD8,    0x0000957B, 0x0000A00D),
-    PatchWord("libObj fn4(0x957b) child 0x963c",         ("soft-skin",), "libObj.so",    0xCF3B0C, LIBOBJ_VA + 0xCF3B0C,    0x0000963C, 0x0000957A),
-    PatchWord("libSysDef feat 0x384 (RichToneMono guard)", (), "libSysDef.so", 0x050828, LIBSYSDEF_VA + 0x058828, 0x00800018, 0x00800008, legacy_cleanup_only=True),
+    # Soft Skin Effect (3 words)
+    PatchWord("libSysDef feat 0x2de (Soft Skin)",        ("soft-skin",),           "libSysDef.so", 0x045000, LIBSYSDEF_VA + 0x04D000, 0x00009818, 0x00009808),
+    PatchWord("libObj fn3(0x963c) parent 0x957b",        ("soft-skin",),           "libObj.so",    0xCF6DD8, LIBOBJ_VA + 0xCF6DD8,    0x0000957B, 0x0000A00D),
+    PatchWord("libObj fn4(0x957b) child 0x963c",         ("soft-skin",),           "libObj.so",    0xCF3B0C, LIBOBJ_VA + 0xCF3B0C,    0x0000963C, 0x0000957A),
+
+    # Legacy v1.0 cleanup guard: feat 0x384 is multi-frame Rich-tone Monochrome; never unlocked,
+    # and automatically restored to stock 0x00800018 if previously patched by the v1.0 15-word script.
+    PatchWord(
+        "libSysDef feat 0x384 (RichToneMono guard)",
+        (),
+        "libSysDef.so",
+        0x050828,
+        LIBSYSDEF_VA + 0x058828,
+        0x00800018,
+        0x00800008,
+        legacy_cleanup_only=True,
+    ),
 ]
 
-VALID_FEATURES = ("teleconverter", "picture-effect", "picture-effect-core", "ciz", "soft-skin", "all")
+VALID_FEATURES = ("teleconverter", "picture-effect", "picture-effect-core", "ciz", "soft-skin", "all", "none")
+
+# Isolated Creative Style slots in AV RAM tables 0x00030001 (0xc3a0709c) & 0x00030008 (0xc3a08d9c)
+COLOR_SLOTS: Dict[str, ColorSlotSpec] = {
+    "sunset": ColorSlotSpec(
+        key="sunset",
+        display_name="Sunset / 黄昏 (Enum 9, isolated)",
+        enum_id=9,
+        mtx_off=0x090,
+        hs_still_off=0x178,
+        hs_movie_off=0x220,
+        stock_mtx=bytes.fromhex("6a058dfe0900feff6005a2fe6600dbfebf04"),
+        stock_hs_still=bytes.fromhex("c0cee2b0dceee0dc101dd436fef309fa0d15cf120fea14f8"),
+        stock_hs_movie=bytes.fromhex("d6e3ffc1dbece1d9141cd94405fb0f02190fd60d10ea13f7"),
+    ),
+    "autumn": ColorSlotSpec(
+        key="autumn",
+        display_name="Autumn Leaves / 红叶 (Enum 11, isolated)",
+        enum_id=11,
+        mtx_off=0x45A,
+        hs_still_off=0x4E0,
+        hs_movie_off=0x558,
+        stock_mtx=bytes.fromhex("ba053dfe0900d6ff8805a2fe3e00effed304"),
+        stock_hs_still=bytes.fromhex("bdd7cbd7e1e4e5d0021bd62402fa0b040406dafa09ef08f7"),
+        stock_hs_movie=bytes.fromhex("d7e9eee5e0e2e5ce061bd82403fb0a050d02e0f70aef08f6"),
+    ),
+    "light": ColorSlotSpec(
+        key="light",
+        display_name="Light / 轻淡 (Enum 8, isolated)",
+        enum_id=8,
+        mtx_off=0x448,
+        hs_still_off=0x4C8,
+        hs_movie_off=0x540,
+        stock_mtx=bytes.fromhex("920565fe0900eaff3805defe2a00b7ff1f04"),
+        stock_hs_still=bytes.fromhex("dac0f1b4d6f4d4d80221d63a02f612060806cf0509ee1bf9"),
+        stock_hs_movie=bytes.fromhex("eed80cc7d6f2d5d50520da3802f711080f01d9fe09ee1af8"),
+    ),
+}
+
+COLOR_PRESETS: Dict[str, ColorPresetSpec] = {
+    "smoke-test": ColorPresetSpec(
+        key="smoke-test",
+        description="0.1s ISP verification: strong RGB cyclic hue swap (R->G->B->R), neutral gray strictly preserved (row sum == 1024).",
+        mtx=bytes.fromhex("cd006600cd02cd020001330066009a020001"),
+        hs_still=bytes.fromhex("d5c9eaccddeee2dd021bd61402fa0b040406dafa09f108f3"),
+        hs_movie=bytes.fromhex("ebe008ddddece3db041ad82302fb0a050b01e1f609f107f2"),
+        camera_tips="Switch Creative Style to the target slot: colorful objects swap R/G/B immediately while gray/white stays neutral.",
+    ),
+    "fl-v2": ColorPresetSpec(
+        key="fl-v2",
+        description="Sony A7M5 FL fitted via 751K/sony-look-bridge 64^3 LUT (CC24 ΔE2000: 5.89->2.90, 1200-gamut: 9.33->4.16, neutral gray preserved).",
+        mtx=bytes.fromhex("3d0568ff5bffdcff6e05b6fe0fff71028002"),
+        hs_still=bytes.fromhex("afc2f9cbb5c5b6c6021bd61402fa0b040406dafa09f108f3"),
+        hs_movie=bytes.fromhex("c5d917dcb5c3b7c4041ad82302fb0a050b01e1f609f107f2"),
+        camera_tips="Recommended in-slot tweaks (matched to A7M5 FL tone curve): Contrast +1 or +2, Saturation 0, Sharpness -1, DRO Lv2..Lv3.",
+    ),
+    "fl2-v2": ColorPresetSpec(
+        key="fl2-v2",
+        description="Sony A7M5 FL2 fitted via 751K/sony-look-bridge 64^3 LUT (CC24 ΔE2000: 5.25->2.84, 1200-gamut: 8.73->3.27, neutral gray preserved).",
+        mtx=bytes.fromhex("c70420ff190047001705a2fe8bffa101d402"),
+        hs_still=bytes.fromhex("dfaad5dca6cdb8bc021bd61402fa0b040406dafa09f108f3"),
+        hs_movie=bytes.fromhex("f5c1f3eda6cbb9ba041ad82302fb0a050b01e1f609f107f2"),
+        camera_tips="Recommended in-slot tweaks (matched to A7M5 FL2 lifted-black curve): Contrast -1 or 0, Saturation 0, Sharpness -1, DRO Lv3..Lv4.",
+    ),
+    "fl3-v2": ColorPresetSpec(
+        key="fl3-v2",
+        description="Sony A7M5 FL3 fitted via 751K/sony-look-bridge 64^3 LUT (CC24 ΔE2000: 6.54->2.92, 1200-gamut: 8.87->2.93, neutral gray preserved).",
+        mtx=bytes.fromhex("d404e6fe46000300a80455ff1fffdd010403"),
+        hs_still=bytes.fromhex("adcdfec2afd3b6c6021bd61402fa0b040406dafa09f108f3"),
+        hs_movie=bytes.fromhex("c3e41cd3afd1b7c4041ad82302fb0a050b01e1f609f107f2"),
+        camera_tips="Recommended in-slot tweaks (matched to A7M5 FL3 airy curve): Contrast -1 or -2, Saturation 0, Sharpness -1, DRO Lv4..Lv5.",
+    ),
+    "fl-v1": ColorPresetSpec(
+        key="fl-v1",
+        description="[Legacy v1] Hand-tuned FL approximation.",
+        mtx=bytes.fromhex("2e05a6fe2c00d4ff4005ecfee4ff2000fc03"),
+        hs_still=bytes.fromhex("d8c0ecc4ccecdcd6021bd61402fa0b040406dafa09f108f3"),
+        hs_movie=bytes.fromhex("eed80ad4cceaddd4041ad82302fb0a050b01e1f609f107f2"),
+        camera_tips="Legacy v1 preset.",
+    ),
+    "fl2-v1": ColorPresetSpec(
+        key="fl2-v1",
+        description="[Legacy v1] Hand-tuned FL2 approximation.",
+        mtx=bytes.fromhex("2605b0fe2a00f2ffe4042afff2ff2e00e003"),
+        hs_still=bytes.fromhex("dac2f0c0cee0d2cf021cd62202fa0a040506d9fb09f10af5"),
+        hs_movie=bytes.fromhex("f0d90ed1ceded3cd041bd82202fb09050c01e0f709f109f4"),
+        camera_tips="Legacy v1 preset.",
+    ),
+    "fl3-v1": ColorPresetSpec(
+        key="fl3-v1",
+        description="[Legacy v1] Hand-tuned FL3 approximation.",
+        mtx=bytes.fromhex("4c058efe2600eeff1405fefe08000c00ec03"),
+        hs_still=bytes.fromhex("dec6f4c6d2e8d6d4021bd61402fa0b040406dafa09f108f3"),
+        hs_movie=bytes.fromhex("f4de12d6d2e6d7d2041ad82302fb0a050b01e1f609f107f2"),
+        camera_tips="Legacy v1 preset.",
+    ),
+    "bw-red25a": ColorPresetSpec(
+        key="bw-red25a",
+        description="Tri-X / Red 25A optical-filter monochrome (75% R + 22% G + 3% B luminance, dark skies, luminous skin, zero chroma).",
+        mtx=bytes.fromhex("0003e00020000003e00020000003e0002000"),
+        hs_still=bytes.fromhex("d5c9eacc80808080021bd624000000000406dafa00000000"),
+        hs_movie=bytes.fromhex("eff70bf680808080050bd70e00000000f902e1f700000000"),
+        camera_tips="Recommended in-slot tweaks: Contrast +1 or +2, Sharpness 0 or -1, DRO Lv1..Lv2.",
+    ),
+}
+
+
 class OfflineCam:
     """Read-only adapter over a flat RAM dump starting at physical 0x80000000."""
 
@@ -206,11 +416,22 @@ def parse_features(raw_specs: Sequence[str]) -> Set[str]:
                 continue
             if tok not in VALID_FEATURES:
                 raise SystemExit(f"ERROR: unknown feature '{tok}'. Valid: {', '.join(VALID_FEATURES)}")
+            if tok == "none":
+                continue
             if tok == "all":
                 out.update(("teleconverter", "picture-effect", "ciz", "soft-skin"))
             else:
                 out.add(tok)
     return out
+
+
+def identify_color_slot(mtx: bytes, hs_still: bytes, hs_movie: bytes, slot: ColorSlotSpec) -> str:
+    if mtx == slot.stock_mtx and hs_still == slot.stock_hs_still and hs_movie == slot.stock_hs_movie:
+        return "STOCK"
+    for key, preset in COLOR_PRESETS.items():
+        if mtx == preset.mtx and hs_still == preset.hs_still and hs_movie == preset.hs_movie:
+            return key.upper()
+    return "CUSTOM"
 
 
 def run_feature_patches(cam, mode: str, pgd_phys: int, selected_features: Set[str]) -> int:
@@ -371,6 +592,194 @@ def run_feature_patches(cam, mode: str, pgd_phys: int, selected_features: Set[st
     return 0
 
 
+def parse_color_spec(color_action: Optional[str], slot_arg: str) -> Tuple[Optional[str], Dict[str, str]]:
+    """Parse --color into (special_mode, {slot_key: preset_or_restore}).
+
+    Supports:
+      - Simple mode:  --color fl2-v1 --color-slot autumn
+      - Mapping mode: --color autumn=fl2-v1,light=bw-red25a
+      - Status/restore: --color status / --color restore --color-slot both
+    """
+    if not color_action:
+        return None, {}
+    if color_action.strip().lower() == "fl-trio":
+        return "map", {"sunset": "fl-v2", "autumn": "fl2-v2", "light": "fl3-v2"}
+    valid_presets = set(COLOR_PRESETS.keys()) | {"restore", "status", "fl-trio"}
+    if "=" in color_action:
+        slot_map: Dict[str, str] = {}
+        for part in color_action.split(","):
+            part = part.strip().lower()
+            if not part:
+                continue
+            if "=" not in part:
+                raise SystemExit(f"ERROR: invalid --color mapping token '{part}'. Use slot=preset (e.g. sunset=fl-v1,autumn=fl2-v1,light=fl3-v1).")
+            skey, pname = (x.strip() for x in part.split("=", 1))
+            if skey not in COLOR_SLOTS:
+                raise SystemExit(f"ERROR: unknown color slot '{skey}'. Valid: {', '.join(COLOR_SLOTS)}.")
+            if pname not in COLOR_PRESETS and pname != "restore":
+                raise SystemExit(f"ERROR: unknown color preset '{pname}'. Valid: {', '.join(COLOR_PRESETS)}, restore.")
+            slot_map[skey] = pname
+        if not slot_map:
+            raise SystemExit("ERROR: empty --color mapping.")
+        return "map", slot_map
+
+    tok = color_action.strip().lower()
+    if tok not in valid_presets:
+        raise SystemExit(f"ERROR: unknown --color '{tok}'. Valid: {', '.join(sorted(valid_presets))} or slot=preset pairs.")
+    target_slots = list(COLOR_SLOTS.keys()) if slot_arg in ("all", "both") else [slot_arg]
+    if tok in COLOR_PRESETS and slot_arg in ("all", "both"):
+        raise SystemExit("ERROR: --color-slot all/both is only supported with --color status or --color restore (or use fl-trio / slot=preset pairs).")
+    if tok == "status":
+        return "status", {s: "status" for s in target_slots}
+    return tok, {s: tok for s in target_slots}
+
+
+def run_color_pipeline(cam, mode: str, color_action: Optional[str], slot_arg: str) -> int:
+    """Verify & apply/restore AV RAM Creative Style 3x3 matrix + 24B Hue/Sat tables."""
+    kind, slot_map = parse_color_spec(color_action, slot_arg)
+    if not kind:
+        return 0
+
+    effective_mode = mode
+    if kind == "status":
+        effective_mode = "status"
+    elif kind == "restore" and mode == "apply":
+        effective_mode = "restore"
+
+    print("\nVerifying AV RAM Creative Style color tables (0x00030001 & 0x00030008, 1536B each) ...", flush=True)
+    live_tables: Dict[str, bytearray] = {}
+    for tbl_name, tbl_va, tbl_pa in COLOR_TABLES:
+        raw = bytearray(read_aligned(cam, tbl_pa, COLOR_TABLE_SIZE))
+        masked = bytearray(raw)
+        for sl in COLOR_SLOTS.values():
+            masked[sl.mtx_off : sl.mtx_off + 18] = b"\x00" * 18
+            masked[sl.hs_still_off : sl.hs_still_off + 24] = b"\x00" * 24
+            masked[sl.hs_movie_off : sl.hs_movie_off + 24] = b"\x00" * 24
+        actual_sha = hashlib.sha256(masked).hexdigest()
+        expected_sha = COLOR_TABLE_MASKED_SHA256[tbl_name]
+        if actual_sha != expected_sha:
+            raise SystemExit(
+                f"ABORT: AV RAM color table {tbl_name} @ PA {tbl_pa:#010x} masked SHA-256 mismatch!\n"
+                f"  expected: {expected_sha}\n"
+                f"  actual:   {actual_sha}\n"
+                "Refusing to write AV RAM color tables. Nothing was written."
+            )
+        live_tables[tbl_name] = raw
+        print(f"  OK  {tbl_name} VA={tbl_va:#010x} PA={tbl_pa:#010x} (masked sha256 {actual_sha[:16]}...)", flush=True)
+
+    # Read active table flag *(0xc3bee68c + 3)
+    try:
+        active_flag = read_aligned(cam, AV_ACTIVE_TBL_FLAG_VA, 1)[0]
+        active_tbl = "0x00030008 (0xc3a08d9c)" if active_flag == 1 else "0x00030001 (0xc3a0709c)"
+        print(f"  Active runtime table selector *(0xc3bee68c+3) = {active_flag:#04x} -> {active_tbl}", flush=True)
+    except Exception as exc:
+        print(f"  Note: skipped active table flag readout ({exc})", flush=True)
+
+    # Inspect current slot states and build merged 4-byte-aligned dirty ranges per table
+    print("\nCreative Style slot states:", flush=True)
+    updated_tables: Dict[str, bytearray] = {k: bytearray(v) for k, v in live_tables.items()}
+    dirty_desc: Dict[str, List[str]] = {k: [] for k in live_tables}
+    applied_presets: List[Tuple[str, ColorPresetSpec]] = []
+
+    for skey, pname in slot_map.items():
+        slot = COLOR_SLOTS[skey]
+        states = []
+        for tbl_name, tbl_va, tbl_pa in COLOR_TABLES:
+            buf = live_tables[tbl_name]
+            cur_m = bytes(buf[slot.mtx_off : slot.mtx_off + 18])
+            cur_s = bytes(buf[slot.hs_still_off : slot.hs_still_off + 24])
+            cur_v = bytes(buf[slot.hs_movie_off : slot.hs_movie_off + 24])
+            states.append(f"{tbl_name}={identify_color_slot(cur_m, cur_s, cur_v, slot)}")
+        print(f"  [{slot.key:6s}] {slot.display_name:34s} | {', '.join(states)}", flush=True)
+
+        if effective_mode == "status":
+            continue
+
+        if pname == "restore" or effective_mode == "restore":
+            want_m, want_s, want_v = slot.stock_mtx, slot.stock_hs_still, slot.stock_hs_movie
+            action_tag = "restore(stock)"
+        else:
+            preset = COLOR_PRESETS[pname]
+            want_m, want_s, want_v = preset.mtx, preset.hs_still, preset.hs_movie
+            action_tag = preset.key
+            applied_presets.append((slot.display_name, preset))
+
+        for tbl_name, _tbl_va, _tbl_pa in COLOR_TABLES:
+            ubuf = updated_tables[tbl_name]
+            segments = (
+                ("matrix_3x3_q10", slot.mtx_off, want_m),
+                ("huesat_still_24b", slot.hs_still_off, want_s),
+                ("huesat_movie_24b", slot.hs_movie_off, want_v),
+            )
+            for fname, rel_off, target_bytes in segments:
+                if bytes(ubuf[rel_off : rel_off + len(target_bytes)]) != target_bytes:
+                    ubuf[rel_off : rel_off + len(target_bytes)] = target_bytes
+                    dirty_desc[tbl_name].append(f"{slot.key}.{fname}->{action_tag}")
+
+    # Coalesce changed 4-byte words into non-overlapping 4-byte-aligned write segments
+    aligned_writes: List[Tuple[str, int, int, bytes, str]] = []  # (tbl, pa_aligned, va_aligned, data, desc)
+    if effective_mode != "status":
+        for tbl_name, tbl_va, tbl_pa in COLOR_TABLES:
+            orig = live_tables[tbl_name]
+            upd = updated_tables[tbl_name]
+            i = 0
+            while i < COLOR_TABLE_SIZE:
+                if orig[i : i + 4] != upd[i : i + 4]:
+                    start = i
+                    while i < COLOR_TABLE_SIZE and orig[i : i + 4] != upd[i : i + 4]:
+                        i += 4
+                    aligned_writes.append(
+                        (
+                            tbl_name,
+                            tbl_pa + start,
+                            tbl_va + start,
+                            bytes(upd[start:i]),
+                            f"{tbl_name}+0x{start:03x}..0x{i:03x} ({len(upd[start:i])}B)",
+                        )
+                    )
+                else:
+                    i += 4
+
+    if effective_mode == "status":
+        return 0
+
+    if effective_mode == "dry-run":
+        total_b = sum(len(w[3]) for w in aligned_writes)
+        print(
+            f"Dry run complete (color): would perform {len(aligned_writes)} 4B-aligned write(s) "
+            f"({total_b} bytes total) to AV RAM. Nothing was modified.",
+            flush=True,
+        )
+        return 0
+
+    if not aligned_writes:
+        print(f"AV RAM color slot(s) already match target ({color_action}); nothing to write.", flush=True)
+        return 0
+
+    print(f"\nWriting {len(aligned_writes)} 4B-aligned segment(s) to volatile AV RAM ({color_action}) ...", flush=True)
+    for tbl_name, pa_al, va_al, data, desc in aligned_writes:
+        cam.writeMemory(pa_al, data)
+        print(f"  wrote {len(data):2d}B @ PA {pa_al:#010x} (VA {va_al:#010x}) [{desc}]", flush=True)
+
+    print("\nVerifying AV RAM physical (0x8...) and kernel-virtual (0xC...) readback:", flush=True)
+    mismatches = 0
+    for tbl_name, pa_al, va_al, want_data, desc in aligned_writes:
+        got_p = read_aligned(cam, pa_al, len(want_data))
+        got_k = read_aligned(cam, va_al, len(want_data))
+        ok = (got_p == want_data) and (got_k == want_data)
+        if not ok:
+            mismatches += 1
+        print(f"  {'OK  ' if ok else 'FAIL'} {desc:44s} ({len(want_data)}B @ {pa_al:#010x})", flush=True)
+
+    if mismatches:
+        raise SystemExit(f"ERROR: {mismatches} AV RAM color readback mismatch(es)! Pull battery to restore stock.")
+
+    print(f"\nSUCCESS (color): all {len(aligned_writes)} AV RAM segment(s) verified ({color_action}).", flush=True)
+    for sname, pr in applied_presets:
+        print(f"Tip [{sname} -> {pr.key}]: {pr.camera_tips}", flush=True)
+    return 0
+
+
 def print_av_cam_summary(cam) -> None:
     """Read-only diagnostic printout of live av-cam.bin shooting parameters."""
     try:
@@ -400,10 +809,112 @@ def print_av_cam_summary(cam) -> None:
         print(f"\nNote: skipped av-cam.bin readout ({exc})", flush=True)
 
 
-def verify_and_run(cam, mode: str, pgd_phys: int, selected_features: Set[str]) -> int:
-    rc = run_feature_patches(cam, mode, pgd_phys, selected_features)
+def run_uxc_rename(cam, mode: str, pgd_phys: int, rename_fl: bool) -> int:
+    """Optionally rename Simplified Chinese menu strings (黄昏/红叶/轻淡 -> FL/FL2/FL3) in live RAM."""
+    if not rename_fl:
+        return 0
+
+    print("\nVerifying Simplified Chinese UXC string resource in live RAM ...", flush=True)
+    pgd = ArmPgdWalker(cam, pgd_phys)
+    hdr_pa, _ = pgd.va2pa(UXC_ZH_VA)
+    if hdr_pa is None:
+        raise SystemExit(
+            f"ABORT: Simplified Chinese UXC not mapped at {UXC_ZH_VA:#x} "
+            "(is the camera UI language set to Simplified Chinese?). Nothing written."
+        )
+    hdr = cam.readMemory(hdr_pa, 4)
+    if hdr != b"uxc\x07":
+        raise SystemExit(f"ABORT: UXC header mismatch @ PA {hdr_pa:#010x} (got {hdr!r}, want b'uxc\\x07'). Nothing written.")
+
+    # Verify all target UXC pages BEFORE writing a single byte
+    page_live: Dict[int, Tuple[int, bytearray, bytearray]] = {}
+    for page_off, expected_sha in sorted(UXC_ZH_PAGES.items()):
+        page_va = UXC_ZH_VA + page_off
+        page_pa, _ = pgd.va2pa(page_va)
+        if page_pa is None:
+            raise SystemExit(f"ABORT: UXC page +{page_off:#x} (VA {page_va:#x}) is unmapped. Nothing written.")
+        live = bytearray(cam.readMemory(page_pa, PAGE_SIZE))
+        masked = bytearray(live)
+        entries = [e for e in UXC_ZH_FL_RENAMES if e[1] == page_off]
+        for label, _po, off, stock_b, patched_b in entries:
+            cur = bytes(live[off : off + len(stock_b)])
+            if cur not in (stock_b, patched_b):
+                raise SystemExit(
+                    f"ABORT: unexpected UXC string bytes {cur!r} at PA {page_pa + off:#010x} ({label}); "
+                    "camera language may not be Simplified Chinese. Nothing written."
+                )
+            masked[off : off + len(stock_b)] = b"\x00" * len(stock_b)
+        actual_sha = hashlib.sha256(masked).hexdigest()
+        if actual_sha != expected_sha:
+            raise SystemExit(
+                f"ABORT: UXC page +{page_off:#x} @ PA {page_pa:#010x} SHA-256 mismatch!\n"
+                f"  expected: {expected_sha}\n"
+                f"  actual:   {actual_sha}\n"
+                "Refusing to rename UI strings (camera UI language must be Simplified Chinese). Nothing written."
+            )
+        print(f"  OK  string_simplifiedchinese.uxc +{page_off:#06x} @ PA {page_pa:#010x} (sha256 {actual_sha[:16]}...)", flush=True)
+        upd = bytearray(live)
+        for label, _po, off, stock_b, patched_b in entries:
+            cur = bytes(live[off : off + len(stock_b)])
+            state = "STOCK" if cur == stock_b else "RENAMED"
+            shown = cur.split(b"\x00", 1)[0].decode("utf-8", "replace")
+            print(f"  [{state:7s}] {label:18s} PA={page_pa + off:#010x} cur={shown!r}", flush=True)
+            want = stock_b if mode == "restore" else patched_b
+            upd[off : off + len(want)] = want
+        page_live[page_off] = (page_pa, live, upd)
+
+    if mode == "status":
+        return 0
+
+    writes: List[Tuple[int, int, bytes]] = []
+    for page_off, (page_pa, live, upd) in sorted(page_live.items()):
+        i = 0
+        while i < PAGE_SIZE:
+            if live[i : i + 4] != upd[i : i + 4]:
+                start = i
+                while i < PAGE_SIZE and live[i : i + 4] != upd[i : i + 4]:
+                    i += 4
+                writes.append((page_pa + start, page_pa - 0x80000000 + 0xC0000000 + start, bytes(upd[start:i])))
+            else:
+                i += 4
+
+    if mode == "dry-run":
+        print(f"Dry run complete (uxc rename): would perform {len(writes)} 4B-aligned write(s). Nothing was modified.", flush=True)
+        return 0
+    if not writes:
+        print(f"UXC menu labels already in target state ({mode}); nothing to write.", flush=True)
+        return 0
+
+    print(f"\nWriting {len(writes)} 4B-aligned UXC label segment(s) to volatile RAM ({mode}) ...", flush=True)
+    mismatches = 0
+    for pa_al, kv_al, data in writes:
+        cam.writeMemory(pa_al, data)
+        gp = read_aligned(cam, pa_al, len(data))
+        gk = read_aligned(cam, kv_al, len(data))
+        ok = (gp == data) and (gk == data)
+        if not ok:
+            mismatches += 1
+        print(f"  {'OK  ' if ok else 'FAIL'} wrote {len(data):2d}B @ PA {pa_al:#010x}", flush=True)
+    if mismatches:
+        raise SystemExit(f"ERROR: {mismatches} UXC rename readback mismatch(es)!")
+    print(f"SUCCESS (uxc rename): Creative Style labels updated ({mode}).", flush=True)
+    return 0
+
+
+def verify_and_run(
+    cam,
+    mode: str,
+    pgd_phys: int,
+    selected_features: Set[str],
+    color_action: Optional[str],
+    color_slot: str,
+    rename_fl: bool = False,
+) -> int:
+    rc1 = run_feature_patches(cam, mode, pgd_phys, selected_features)
+    rc2 = run_color_pipeline(cam, mode, color_action, color_slot)
+    rc3 = run_uxc_rename(cam, mode, pgd_phys, rename_fl)
     print_av_cam_summary(cam)
-    return rc
+    return rc1 or rc2 or rc3
 
 
 def open_live_camera(driver_name: str):
@@ -420,31 +931,74 @@ def open_live_camera(driver_name: str):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="RAM-only RAW+JPEG feature unlocker for Sony DSC-RX1 (firmware 1.00).")
+    parser = argparse.ArgumentParser(
+        description="RAM-only RAW+JPEG feature & Creative Style color unlocker for Sony DSC-RX1 (firmware 1.00)."
+    )
     action = parser.add_mutually_exclusive_group()
-    action.add_argument("--apply", action="store_true", help="Apply selected RAM patch(es) (default).")
-    action.add_argument("--restore", action="store_true", help="Restore selected RAM patch(es) to stock.")
+    action.add_argument("--apply", action="store_true", help="Apply selected RAM patch(es) / color preset (default).")
+    action.add_argument("--restore", action="store_true", help="Restore selected RAM patch(es) / color slot(s) to stock.")
     action.add_argument("--dry-run", action="store_true", help="Verify all SHA-256 fingerprints without writing.")
-    action.add_argument("--status", action="store_true", help="Read-only inspection of patch & av-cam state.")
-    parser.add_argument("--feature", action="append", help=f"Comma-separated or repeatable feature(s): {', '.join(VALID_FEATURES)}.")
+    action.add_argument("--status", action="store_true", help="Read-only inspection of patch, color, & av-cam state.")
+
+    parser.add_argument(
+        "--feature",
+        action="append",
+        help=(
+            "Comma-separated or repeatable RAW+JPEG feature(s): "
+            "teleconverter (default), picture-effect, picture-effect-core, ciz, soft-skin, all, none."
+        ),
+    )
+    parser.add_argument(
+        "--color",
+        help="Optional AV RAM Creative Style preset (smoke-test, fl-v1, fl2-v1, fl3-v1, bw-red25a, fl-trio, restore, status) or slot=preset mapping.",
+    )
+    parser.add_argument(
+        "--color-slot",
+        default="autumn",
+        choices=("sunset", "autumn", "light", "both", "all"),
+        help="Target isolated Creative Style slot for --color (default: autumn; 'all' for status/restore).",
+    )
+    parser.add_argument(
+        "--rename-fl",
+        action="store_true",
+        help="Rename Simplified Chinese Creative Style UI labels in live RAM (黄昏->FL, 红叶->FL2, 轻淡->FL3).",
+    )
     parser.add_argument("--pmca-dir", help="Path to Sony-PMCA-RE repository (or set PMCA_DIR env var).")
     parser.add_argument("--driver", default="libusb", choices=("libusb", "auto", "native"), help="PMCA USB driver (default: libusb).")
     parser.add_argument("--pgd", type=lambda x: int(x, 0), default=DEFAULT_PGD_PHYS, help="im.elf PGD physical address (default: 0x82be2000).")
     parser.add_argument("--offline", type=Path, help="Run --status or --dry-run offline against an 88 MB RAM dump.")
     args = parser.parse_args()
 
-    mode = "restore" if args.restore else ("dry-run" if args.dry_run else ("status" if args.status else "apply"))
-    selected_features = parse_features(args.feature if args.feature is not None else ["teleconverter"])
+    if args.restore:
+        mode = "restore"
+    elif args.dry_run:
+        mode = "dry-run"
+    elif args.status:
+        mode = "status"
+    else:
+        mode = "apply"
+
+    raw_features = args.feature if args.feature is not None else ["teleconverter"]
+    selected_features = parse_features(raw_features)
+
+    # If user explicitly runs `--restore --color-slot ...` without `--color`, don't touch color unless `--color` is given
+    color_action = args.color
+    if not selected_features and not color_action and not args.rename_fl:
+        raise SystemExit("ERROR: nothing selected (--feature none, no --color, and no --rename-fl).")
+
     if args.offline:
         if mode not in ("status", "dry-run"):
             raise SystemExit("ERROR: --offline only supports --status and --dry-run.")
-        return verify_and_run(OfflineCam(args.offline), mode, args.pgd, selected_features)
+        return verify_and_run(OfflineCam(args.offline), mode, args.pgd, selected_features, color_action, args.color_slot, args.rename_fl)
 
     find_pmca(args.pmca_dir)
     try:
         drv_ctx, listDevices, (SonyMscExtCmdDevice, SonySenserAuthDevice, SonySenserCamera, SonySenserDevice) = open_live_camera(args.driver)
     except ImportError as exc:
-        raise SystemExit(f"ERROR: could not import Sony-PMCA-RE ({exc}).")
+        raise SystemExit(
+            f"ERROR: could not import Sony-PMCA-RE ({exc}).\n"
+            "Clone https://github.com/ma1co/Sony-PMCA-RE and pass --pmca-dir /path/to/Sony-PMCA-RE (or set PMCA_DIR)."
+        )
 
     with drv_ctx as driver:
         device = None
@@ -457,8 +1011,14 @@ def main() -> int:
             except Exception:
                 pass
             time.sleep(1)
+
         if device is None:
-            raise SystemExit("No Sony camera found.")
+            raise SystemExit(
+                "No Sony camera found.\n"
+                "Check: 1) USB Connection = Mass Storage, 2) run with sudo on macOS, "
+                "3) unplug/replug USB cable (keep camera on) between consecutive runs."
+            )
+
         if isinstance(device, SonyMscExtCmdDevice):
             auth = SonySenserAuthDevice(device.driver)
             auth.start()
@@ -473,13 +1033,15 @@ def main() -> int:
                         break
                 except Exception:
                     pass
+
         if not isinstance(device, SonySenserDevice):
             raise SystemExit(f"Camera did not enter senser service mode (got {type(device).__name__}).")
+
         auth = SonySenserAuthDevice(device.driver)
         auth.start()
         auth.authenticate()
         try:
-            rc = verify_and_run(SonySenserCamera(device), mode, args.pgd, selected_features)
+            rc = verify_and_run(SonySenserCamera(device), mode, args.pgd, selected_features, color_action, args.color_slot, args.rename_fl)
         finally:
             auth.stop()
         print("Camera exited service mode. You may now unplug USB (keep power ON) and shoot.", flush=True)
