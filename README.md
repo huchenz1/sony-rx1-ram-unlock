@@ -1,36 +1,51 @@
 # sony-rx1-ram-unlock
 
-**RAM-only Smart Teleconverter (`1.4×` / `2×`) unlock in `RAW+JPEG` mode for the original Sony DSC-RX1 (firmware `1.00`).**
+**RAM-only `RAW+JPEG` feature unlocks, Sony α7 V-fitted `FL / FL2 / FL3` film color science, and live UI menu renaming for the original Sony DSC-RX1 (firmware `1.00`).**
 
 [中文说明 (README_zh.md)](README_zh.md) · [Technical Architecture (docs/TECHNICAL.md)](docs/TECHNICAL.md)
 
 ---
 
-## Why?
+## Hardware-Verified Capabilities (100% Volatile RAM, Zero Flash Writes)
 
-On stock Sony DSC-RX1 firmware (`1.00`), the built-in **Smart Teleconverter** (`1.4×` ~50mm / `2×` ~70mm digital crop with live-view zoom) is disabled whenever **Quality** is set to `RAW` or `RAW+JPEG`.
+Because Sony never released a public firmware update package for the original DSC-RX1 (no official recovery path exists for NAND flash modifications), **`sony-rx1-ram-unlock`** operates strictly in volatile RAM via `Sony-PMCA-RE` `senser` `MemoryDump`:
 
-Because Sony never released a public firmware update package for the original DSC-RX1 (no official recovery path exists for flash modifications), modifying NAND flash carries unacceptable brick risk.
+- **Zero flash writes** — NAND flash (`nflasha*`) is never modified.
+- **Zero executable code patched** — modifies only pure-data tables, AV RAM color matrices/Hue-Sat tables, and optional UTF-8 UI strings.
+- **100% reversible** — pull the battery for ~10 seconds (or run `--restore`) to return to 100% stock firmware.
+- **Self-verifying without Sony binaries** — dynamically resolves every virtual address via `im.elf`'s live ARM L1/L2 page table and verifies exact masked SHA-256 fingerprints on every touched 4 KiB page and 1536-byte AV RAM color table before writing a single byte.
 
-**`sony-rx1-ram-unlock` solves this completely in volatile RAM:**
-- **Zero flash writes** — NAND flash is never touched.
-- **Zero executable code patched** — modifies only **15 pure-data 32-bit words** across `libSysDef.so` (`.data`) and `libObj.so` (`.rodata`).
-- **100% reversible** — pull the battery for ~10 seconds (or run `--restore`) to return to 100% stock behavior.
-- **Self-verifying without Sony binaries** — walks `im.elf`'s live ARM L1/L2 page table and validates all 7 touched 4 KiB physical pages against exact masked SHA-256 fingerprints before writing a single byte.
-- **Pure `RAW` mode stays stock** — only the `RAW+JPEG` inhibit factor (`0x644`) and conflict links are cleared; pure `RAW` (`0x643`) remains untouched.
+### 1. `RAW+JPEG` Pure-Data Unlocks (`--feature`, 35 words total)
+- **`teleconverter`** (12 words): **Smart Teleconverter (`1.4×` / `2×`)** in `RAW+JPEG` with live-view zoom and untouched full-frame 24MP ARW.
+- **`ciz`** (+6 words): **Clear Image Zoom (`1.0×–2.0×`, 35–70mm stepless)** & **Digital Zoom (`4×`)** in `RAW+JPEG`, including the custom **`Zoom`** button shortcut (`feat 0x402`).
+- **`picture-effect`** (14 words): All **11 single-frame Picture Effects** in `RAW+JPEG` (Toy Camera, Pop Color, Posterization, Retro Photo, Soft High-key, Partial Color, High Contrast Mono, Soft Focus, Miniature, Watercolor, Illustration). Multi-frame **HDR Painting (`0x383`)** and **Rich-tone Mono (`0x384`)** remain safely locked; pure `RAW` (`0x643`) remains untouched. *(Use `picture-effect-core` for the 9 DMM-`0x01` single-frame effects only.)*
+- **`soft-skin`** (3 words): **Soft Skin Effect** in `RAW+JPEG`.
 
-> **Disclaimer:** Use at your own risk. Tested on Sony DSC-RX1 firmware `1.00` only. The script will automatically abort without writing if your camera's ELF headers or any of the 7 target 4 KiB RAM pages do not match DSC-RX1 v1.00 byte-for-byte.
+### 2. Hardware ISP Film Color Science (`--color`, Live AV RAM `0x00030001` / `0x00030008`)
+Replaces up to 3 completely isolated Creative Style slots (**Sunset / Autumn Leaves / Light**) without touching Standard, Vivid, Portrait, Neutral, Landscape, or B&W. Live View and JPEG capture update immediately on unplugging USB (zero cache on 3×3 matrix!):
+
+- **`--color fl-trio`** — Quantitatively fitted to real Sony **α7 V** `ST / FL / FL2 / FL3` 64×64×64 LUTs from [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) (MAE `0.08/255` vs Sony Imaging Edge Edit 4.0) by jointly optimizing RX1's **3×3 Q10 color matrix** (strict row sum `= 1024`, zero gray cast) and **8-parameter 4-quadrant `ZcTaskRGB2YCC` shear + gain table** to minimize CIEDE2000:
+
+| Creative Look | Isolated RX1 Slot | Stock ST ΔE2000 (CC24 / 1200-Gamut) | Fitted v2 ΔE2000 (CC24 / 1200-Gamut) | Recommended In-Slot Tweaks |
+|---|---|---:|---:|---|
+| **`FL` (`fl-v2`)** | Sunset (`黄昏`) | `5.89` / `9.33` | **`2.90` / `4.16`** | Contrast `+1..+2`, Sharpness `-1`, DRO `Lv2..Lv3` |
+| **`FL2` (`fl2-v2`)** | Autumn Leaves (`红叶`) | `5.25` / `8.73` | **`2.84` / `3.27`** | Contrast `-1..0`, Sharpness `-1`, DRO `Lv3..Lv4` |
+| **`FL3` (`fl3-v2`)** | Light (`轻淡`) | `6.54` / `8.87` | **`2.92` / `2.93`** | Contrast `-1..-2`, Sharpness `-1`, DRO `Lv4..Lv5` |
+
+- Also includes **`smoke-test`** (0.1s RGB swap ISP verifier) and **`bw-red25a`** (Tri-X / Red 25A optical-filter monochrome: 75% R + 22% G + 3% B).
+
+### 3. Live In-Camera Menu Renaming (`--rename-fl`)
+On Simplified Chinese UI (`string_simplifiedchinese.uxc`), dynamically resolves pages `+0x2000` & `+0x3000` via `im.elf` PGD, verifies both 4 KiB masked SHA-256 hashes, and renames **`黄昏` → `FL`**, **`红叶` → `FL2`**, **`轻淡` → `FL3`** live on the camera LCD!
+
+> **Disclaimer:** Strictly for **Sony DSC-RX1 firmware `1.00`**. The script aborts with zero writes if any ELF header, 4 KiB page SHA-256, or 1536B color table SHA-256 mismatches. Use at your own risk.
 
 ---
 
 ## Prerequisites
 
-1. **Camera**: Sony DSC-RX1 running firmware **`1.00`**.
-   - Set **Menu → Setup → USB Connection** to **Mass Storage**.
-   - Assign **Smart Teleconverter** to a custom button (e.g. `C` button or `AEL`) in the camera menu.
-   - Set **Quality** to **`RAW & JPEG`**.
-2. **Host PC** (macOS / Linux / Windows) with Python 3.9+, `libusb`, and `pyusb`.
-3. **[Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE)** (for `senser` `MemoryDump` USB protocol):
+1. **Camera**: Sony DSC-RX1 on firmware **`1.00`**, **USB Connection = Mass Storage**, **Quality = `RAW & JPEG`**.
+2. **Host PC** (macOS / Linux / Windows): Python 3.9+, `libusb`, `pyusb`.
+3. **[Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE)**:
    ```bash
    git clone https://github.com/ma1co/Sony-PMCA-RE
    pip install -r requirements.txt
@@ -40,49 +55,30 @@ Because Sony never released a public firmware update package for the original DS
 
 ## Quick Start
 
-1. Power on the RX1 in **`RAW & JPEG`** mode and connect it via USB (Mass Storage).
-2. **(Optional) Read-only status / dry-run check**:
-   ```bash
-   sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --dry-run
-   ```
-   *(On macOS, `sudo` is required for `libusb`. After a dry-run exits service mode, unplug and replug the USB cable once without powering off the camera before running `--apply`.)*
-3. **Apply the RAM patch**:
-   ```bash
-   sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --apply
-   ```
-4. Once `SUCCESS: all 15 words verified (apply)` prints, **unplug the USB cable (keep the camera powered ON)**.
-5. Press your Smart Teleconverter shortcut button in `RAW+JPEG` mode — the LCD indicator cycles `1.4×` / `2×` / Off with live-view zoom!
+```bash
+# 1. All RAW+JPEG unlocks (Smart Teleconverter + CIZ/DZoom + Single-frame Picture Effects + Soft Skin)
+sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --apply --feature all
 
-### Restoring Stock State
-- **Hardware**: Remove the battery for ~10 seconds.
-- **Software**: Reconnect USB and run:
-  ```bash
-  sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --restore
-  ```
+# 2. All unlocks + α7 V-fitted FL / FL2 / FL3 trio + live Simplified Chinese menu rename (one USB session!)
+sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --apply --feature all --color fl-trio --rename-fl
 
-### Notes on Persistence
-The RX1 uses Linux WARMBOOT/RAM retention when switched off briefly, so the RAM patch may persist across normal power-switch cycles until the battery is removed or fully drained. Removing the battery always restores 100% stock firmware.
+# 3. Custom color slot mapping (e.g. FL2 in Autumn Leaves + Red 25A B&W in Light)
+sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --apply --feature none --color autumn=fl2-v2,light=bw-red25a
 
----
+# 4. Read-only status inspection
+sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --status --feature all --color status --color-slot all --rename-fl
 
-## How It Works (Summary)
+# 5. Restore everything to 100% stock (or simply remove battery for ~10s)
+sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --restore --feature all --color restore --color-slot all --rename-fl
+```
 
-Enabling Smart Teleconverter in `RAW+JPEG` required bypassing **two application-side data gates** so that `libObj.so` emits both AV commands (`0x40b9` and `0x4015`) needed by `av-cam.bin`:
-
-1. **`libSysDef.so` (`DefInh::sm_refTbl`, 9 words)**:
-   Clears ONLY bit `0x644` (`RAW+JPEG`) on the UI/command inhibit features for Smart Teleconverter (`0x38a`, `0x432`, `0x433`) and EZoom (`0x157`, `0x159`, `0x15a`, `0x15b`, `0x2dd`, `0x384`). Pure `RAW` (`0x643`) stays set.
-2. **`libObj.so` (`ObjCamera` conflict tables `fn3`/`fn4`, 6 words)**:
-   Unlinks `0x957b` (`STILL_FILE_FORMAT`) from `0x9798` (`DIRECT_SMART_EZOOM_MODE`), `0x9754` (`EZOOM_MODE`), and `0x9533` (`EZOOM_TYPE`). Without unlinking `0x9754`/`0x9533`, `libObj.so` sends `0x40b9` (showing `1.4×`/`2×` on the LCD) while silently forcing `0x4015` (EZoom) to OFF `(0, 1, 0)`.
-3. **`av-cam.bin` (`0xc3799ca2` zoom engine, 0 words needed!)**:
-   `av-cam.bin` clamps the `0x40b9` target zoom against the maximum zoom derived from `0x4015` (`mode == 3`, `1.40×` / `2.00×`). Crucially, `av-cam.bin`'s zoom engine contains **no** `still_format` restriction — once `ExeDirectZoom` (`0x751a` → `0x4015`) is unblocked in `libObj.so`, live-view zoom and capture crop activate natively!
-
-See [docs/TECHNICAL.md](docs/TECHNICAL.md) for the complete 15-word address table and reverse-engineering details.
+> **macOS note**: `sudo` is required for `libusb`. Between consecutive runs, **unplug and replug the USB cable once while keeping the camera powered ON** so macOS releases the previous session cleanly.
 
 ---
 
 ## Framing Verification Tool
 
-To verify that a single exposure produces a **full-frame 35mm ARW** (`6018×4024` visible Bayer) alongside a **centered cropped JPEG**:
+Verify that a single exposure produces an untouched **full-frame 35mm ARW** (`6018×4024` visible Bayer) alongside a **cropped JPEG**:
 
 ```bash
 pip install rawpy Pillow numpy
@@ -91,22 +87,10 @@ python3 verify_framing.py --dir /path/to/DCIM/101MSDCF --control DSC00001 --targ
 
 ---
 
-## Roadmap
-
-Future RAM-only research targets identified on DSC-RX1 v1.00:
-- **RAW+JPEG single-frame Picture Effects** (High Contrast Mono, Retro Photo, Toy Camera, Pop Color, Partial Color, Soft High-key) via the same `DefInh::sm_refTbl` + `libObj.so` mechanism.
-- **Custom Film-Look Color Science (FL2 / Classic Chrome style)** via RX1's table-driven ISP color pipeline already resident in AV RAM:
-  - 17× 3×3 Q10 RGB linear color matrices (`0xc3a0709c` / `0xc3a08d9c`)
-  - 4× 1280-byte hardware 3D-LUT slots (`0xc3a0799c` – `0xc3a0889c`)
-  - 10-bit tone/gamma curve (`0xc3a0a564`)
-- **Custom Focus Peaking YCbCr highlight colors**.
-
----
-
 ## Credits & References
 
-- [ma1co/Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) for the Sony USB service-mode (`senser`) protocol.
-- Sony camera reverse-engineering community (`OpenMemories`, `bionz-x-research`, `ArcaneLantern`).
+- [ma1co/Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) — Sony USB service-mode (`senser`) protocol.
+- [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) — Bit-exact Sony α7 V Creative Look (`ST`, `FL`, `FL2`, `FL3`) LUTs and `ZcTaskRGB2YCC` documentation used for quantitative CIEDE2000 fitting.
 
 ## License
 
