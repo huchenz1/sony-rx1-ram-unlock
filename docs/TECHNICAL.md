@@ -38,6 +38,8 @@ Sony-PMCA-RE's `senser` USB service mode (`054c:0336`, entered from Mass Storage
 | **`ciz`** | +6 | `0x39e` (SuperRes), `0x3fd`, `0x3fe`, **`0x402`** (`viewUnified4.so:0x51468` Zoom shortcut precheck!) | `0x9789` | Unlocks Clear Image Zoom `1.0×–2.0×`, Digital Zoom `4×`, and the custom `Zoom` key |
 | **`picture-effect`** | 14 | `0x379` (gate), `0x37b..0x382`, `0x385` (DMM `0x01`), `0x3e8..0x3e9` (DMM `0x11`) | `0x9754` | Multi-frame 3-shot `0x383` (HDR Painting) & `0x384` (Rich-tone Mono) remain strictly stock |
 | **`soft-skin`** | 3 | `0x2de` | `0x963c` | Single-frame JPEG portrait post-processing |
+| **`auto-framing`** | 3 | `0x329` | `0x978b` | Auto Portrait Framing in `RAW+JPEG` |
+| **`date-stamp`** | 3 | `0x3ec` | `0x97ea` | Removes `RAW+JPEG` conflict gate on Retro Date Stamp |
 
 ---
 
@@ -73,3 +75,23 @@ All writes to `0x00030001` and `0x00030008` are coalesced into non-overlapping *
 `string_simplifiedchinese.uxc` is mapped into `im.elf` at `VA 0x44498000` (magic `b"uxc\x07"`). Because each 2-character Chinese Creative Style name occupies 6 UTF-8 bytes + null terminator, `"FL"`, `"FL2"`, and `"FL3"` fit in place with zero structural shifts:
 - Page `+0x2000` (`VA 0x4449a000`): `0xe066` `轻淡` (`+0x940`) → `FL3`, `0xe069` `黄昏` (`+0x964`) → `FL`, `0xe06a`/`0xe06e` `红叶` (`+0x970`, `+0x9a4`) → `FL2`.
 - Page `+0x3000` (`VA 0x4449b000`): `0xe149` `黄昏` (`+0x364`, active Creative Style menu entry) → `FL`.
+
+---
+
+## 5. Additional Tier-1 & Tier-2 Pure-Data RAM Mechanisms (Offline-Verified)
+
+### 5.1 Dynamic Live `BK2\0` User Settings (`PA 0x82EC0000`)
+Demand-loaded UI libraries (`wrapperImageAspect.so`, `wrapperDriveMode.so`, `viewUnified4.so`) are not mapped in `im.elf`'s PGD during USB mode, and `libObj.so` enum converters live in `.text` (unsafe to modify without ARM I-cache flush). Instead, `rx1_ram_unlock.py` verifies the 32-byte `BK2\0` header SHA-256 (`12c0aa7d...`), dynamically walks the `BK2` region `0x0107` directory (where 24-bit `data_off` is an absolute offset from `0x82EC0000`), validates each property's `attr`, `size=1`, and `factory_default` byte (ensuring 100% cross-camera safety regardless of other user settings on the same 4 KiB page), and performs a 4-byte-aligned RMW:
+- **`0x01070012`** (`PA 0x82F35F49`, `attr=0x60`, `def=0x01`): Aspect Ratio — `0x00=4:3` (`5344×4000`, `23,035 KB` XFine cap), `0x01=3:2`, `0x02=16:9`, `0x03=1:1` (`4000×4000`, `17,242 KB` XFine cap). Full capture, distortion, and JPEG target-size tables are already compiled in `av-cam.bin`.
+- **`0x01070107`** (`PA 0x82F364F0`, `attr=0x60`, `def=0x02`) + AV RAM `0x4019` (`PA 0x83A029E8`): High ISO NR — `0x00=OFF` hits explicit `cmp/beq` bypass branches in all three BIONZ NR routines (`0xC34F17B8`, `0xC34E4DC2`, `0xC34E4E14`).
+- **`0x01070141`** (`PA 0x82F365D9`, `attr=0x60`, `def=0x00`) & **`0x010700FE`** (`PA 0x82F364CC`, `attr=0x50`, `def=0x01`): Extended 5-shot AE bracketing (`0.3/0.5/0.7 EV × 5`), `1.0 EV × 3`, and bracket order (`0x00 = -/0/+`, `0x01 = 0/-/+`).
+
+### 5.2 Volatile AV RAM SDF JPEG Q-Table Boost (`PA 0x83B2A454`, 188B)
+Because `BKID_SDF_USE_STD_QTBL` (`PA 0x83BF2EA0`) is `0`, `ModuleEncodeJpegBase.cpp` uses the 188-byte RX1 SDF table at `PA 0x83B2A454..0x83B2A50F` (64B `QTBL_C` + 64B `QTBL_Y` + 5×12B `RETRY_Q01..Q05`, masked 4 KiB page SHA-256 `ca567fdc...`). `--jpeg-quality boost` halves `QTBL_Y`/`QTBL_C` (`max(1, (v + 1) // 2)`) and refines `RETRY_Q02/Q04/Q05` for Q98–99 near-lossless JPEGs while preserving the deep fallback tail so the 24.5 MB stream buffer cannot overflow.
+
+### 5.3 Volatile AV RAM Picture Profile 6-Axis Color Depth (`PA 0x83A026F0`, 8B)
+While `PP_GAMMA_TYPE` (`0x83A026E0`), Black Gamma, Knee, and Detail are clamped/stubbed in RX1's ISP (`0xC378B29A`), the 8 signed `int8` fields at `PA 0x83A026F0..0x83A026F7` (`R, G, B, C, M, Y` Color Depth + `Sat` + `Hue`, range `-7..+7`, verified via 40B masked SHA-256 `ab1de62c...`) directly drive BIONZ's live 3D-LUT color engine.
+
+### 5.4 Volatile AV RAM Retro Date Stamp (`PA 0x83A02A14`, 8B) & Experimental Hardware Zebra (`PA 0x83B2C4F8`, 64B)
+- **Date Stamp**: Writes `0x406E` (`enable`) and `0x406F` (`0=YYYY/MM/DD`, `1=MM/DD/YYYY`, `2=DD/MM/YYYY`) at `PA 0x83A02A14` after masked SHA-256 anchor check (`0x83A02A10..0x83A02A2F`).
+- **Hardware Zebra Stripes (Experimental)**: Verifies `VdfDisplayData` vtable `[0x83B2B700] == 0xC39AAD5C` and 96B masked anchor `2ea9ab91...`, then populates the 32-byte `PanelZebra` (`PA 0x83B2C4F8`) and `EvfZebra` (`PA 0x83B2C518`) structs (`95%` / `100%` / `100%+` IRE, `grey_level=0x20`). Marked experimental pending live confirmation of USB-exit `OtherFunctionOn` behavior (`PA 0x83B2BCCC`).

@@ -15,11 +15,13 @@
 - **100% 可逆**：拔掉电池约 10 秒（或运行 `--restore`）即完全复原为原厂固件。
 - **免索尼固件文件自校验**：通过 `im.elf` 实时 ARM L1/L2 页表动态解析物理地址，并在写入前对每个涉及的 4 KiB 物理页与 1536 字节 AV RAM 色彩表做精确掩码 SHA-256 校验，任何字节不符即零写入中止。
 
-### 1. `RAW+JPEG` 纯数据功能解锁（`--feature`，共 35 字）
-- **`teleconverter`**（12 字）：`RAW+JPEG` 下解锁 **智能远摄变焦（`1.4×` / `2×`）**，实时取景同步放大，ARW 保持全画幅 24MP。
-- **`ciz`**（+6 字）：`RAW+JPEG` 下解锁 **清晰影像缩放（`1.0×–2.0×` 35–70mm 无级）** 与 **数码变焦（`4×`）**，并打通机身自定义 **`变焦（Zoom）`** 快捷键（含 `feat 0x402` 预检门禁）。
-- **`picture-effect`**（14 字）：`RAW+JPEG` 下解锁全部 **11 种单帧照片效果**（玩具相机、流行色彩、色调分离、复古照片、柔和高调、局部彩色、高反差黑白、柔焦、微缩景观、水彩画、插画）；多帧合成的 **HDR 绘画（`0x383`）** 与 **丰富色调黑白（`0x384`）** 保持安全锁定，纯 `RAW`（`0x643`）保持原厂行为。*（`picture-effect-core` 仅开启 9 种 DMM-`0x01` 核心单帧效果。）*
-- **`soft-skin`**（3 字）：`RAW+JPEG` 下解锁 **美肤效果**。
+### 1. `RAW+JPEG` 纯数据功能解锁（`--feature`，最多 41 字）
+- **`teleconverter`**（12 字，**真机已验证**）：`RAW+JPEG` 下解锁 **智能远摄变焦（`1.4×` / `2×`）**，实时取景同步放大，ARW 保持全画幅 24MP。
+- **`ciz`**（+6 字，**真机已验证**）：`RAW+JPEG` 下解锁 **清晰影像缩放（`1.0×–2.0×` 35–70mm 无级）** 与 **数码变焦（`4×`）**，并打通机身自定义 **`变焦（Zoom）`** 快捷键（含 `feat 0x402` 预检门禁）。
+- **`picture-effect`**（14 字，**真机已验证**）：`RAW+JPEG` 下解锁全部 **11 种单帧照片效果**（玩具相机、流行色彩、色调分离、复古照片、柔和高调、局部彩色、高反差黑白、柔焦、微缩景观、水彩画、插画）；多帧合成的 **HDR 绘画（`0x383`）** 与 **丰富色调黑白（`0x384`）** 保持安全锁定，纯 `RAW`（`0x643`）保持原厂行为。*（`picture-effect-core` 仅开启 9 种 DMM-`0x01` 核心单帧效果。）*
+- **`soft-skin`**（3 字，**真机已验证**）：`RAW+JPEG` 下解锁 **美肤效果**。
+- **`auto-framing`**（+3 字，*离线已验证*）：`RAW+JPEG` 下解锁 **自动人像构图**。
+- **`date-stamp`**（+3 字，*离线已验证*）：解除 `RAW+JPEG` 对机内 **日期打印** 的冲突锁定（配合 `--date-stamp ymd|mdy|dmy` 使用）。
 
 ### 2. 硬件 ISP 胶片色彩管线（`--color`，AV RAM `0x00030001` / `0x00030008`）
 替换最多 3 个 100% 独占隔离的冷门创意风格槽位（**黄昏 / 红叶 / 轻淡**），绝不波及标准、生动、肖像、中性、风景、黑白等常用风格；3×3 色彩矩阵无缓存，拔掉 USB 实时取景与直出 JPEG 立刻生效：
@@ -32,10 +34,26 @@
 | **`FL2`（`fl2-v2`）** | 红叶（Autumn） | `5.25` / `8.73` | **`2.84` / `3.27`** | 对比度 `-1..0`、锐度 `-1`、DRO `Lv3..Lv4` |
 | **`FL3`（`fl3-v2`）** | 轻淡（Light） | `6.54` / `8.87` | **`2.92` / `2.93`** | 对比度 `-1..-2`、锐度 `-1`、DRO `Lv4..Lv5` |
 
-- 另内置 **`smoke-test`**（0.1 秒 RGB 置换验证）与 **`bw-red25a`**（Tri-X / Red 25A 光学红镜黑白：75% R + 22% G + 3% B）。
+- 另内置 **`smoke-test`**（0.1 秒 RGB 置换验证）与完整 **Kodak Wratten 光学滤镜黑白通道混合器套装**（复用索尼原厂零色度块）：
+  - **`bw-red25a`** *（真机已验证）* — 红镜 #25A（75.0% R / 21.9% G / 3.1% B，深暗天空戏剧反差）
+  - **`bw-orange21`** *（离线已验证）* — 橙镜 #21（57.5% R / 42.5% G / 0.0% B，经典街头/人像反差）
+  - **`bw-yellow8`** *（离线已验证）* — 黄镜 #8 K2（34.9% R / 62.9% G / 2.2% B，日常自然黑白影调）
+  - **`bw-green11`** *（离线已验证）* — 绿镜 #11 X1（17.7% R / 75.4% G / 6.9% B，植被层次与通透肤色）
 
-### 3. 机内简体中文菜单实时改名（`--rename-fl`）
+### 3. 机内简体中文菜单实时改名（`--rename-fl`，真机已验证）
 通过 `im.elf` 页表动态定位 `string_simplifiedchinese.uxc` 的 `+0x2000` 与 `+0x3000` 页并校验 4 KiB 掩码 SHA-256，在 RAM 中原地将菜单文字 **`黄昏` → `FL`**、**`红叶` → `FL2`**、**`轻淡` → `FL3`**！
+
+### 4. 隐藏原厂功能与硬件 ISP 增强（已通过 88 MB 实机 RAM 镜像 0-diff 离线仿真，待真机实测）
+
+| 参数 | 解锁功能 | 实现机制与注意事项 |
+|---|---|---|
+| **`--aspect 1:1 \| 4:3 \| 3:2 \| 16:9`** | 原生机内 **`1:1` 方画幅（`4000×4000`, 16MP）** 与 **`4:3`（`5344×4000`, 21.4MP）**，同时保留完整 24MP ARW | 动态定位 `BK2` 内存镜像（`0x01070012`）；拔掉 USB 后若屏幕未立刻切换，轻拧一次模式拨盘（如 `P↔A`）即刷新。 |
+| **`--high-iso-nr off \| low \| normal \| high`** | 真正关闭 **`High ISO NR = OFF`**（底层 3 处 BIONZ 降噪直通旁路，告别高感油画涂抹） | 动态 `BK2` 内存（`0x01070107`）+ AV RAM `0x4019` 同步（`0x83A029E8`）。 |
+| **`--bracket 0.3ev5 \| 0.5ev5 \| 0.7ev5 \| 1.0ev3 \| ...`** 与 **`--bracket-order m0p \| 0mp`** | 隐藏 **5 张 AE 包围曝光**（`0.3/0.5/0.7 EV × 5`）、**`1.0 EV × 3`** 与 **`-/0/+`** 顺序 | 动态 `BK2` 内存（`0x01070141`、`0x010700FE`）；正常关机时 `libbackup` 可能保存 `0x0107xxxx` 用户设置（可随时在菜单或 `--restore` 恢复）。 |
+| **`--jpeg-quality boost \| restore`** | **直出 JPEG 画质解封（Q98–99 准无损）**，将 188B SDF 量化表减半并优化 `RetryQ` 阶梯 | 100% 易失 AV RAM（`PA 0x83B2A454`, 188B）；内置 `RetryQ` 自动回退机制，避免复杂纹理撑爆 24.5 MB 缓存。 |
+| **`--pp cine-depth \| film-portrait \| R,G,B,C,M,Y,Sat,Hue`** | 隐藏 **专业 Picture Profile 6 轴色彩深度** + 饱和度/色相（`-7..+7`） | 100% 易失 AV RAM（`PA 0x83A026F0`, 8B）直驱 BIONZ 3D-LUT（注：PP Gamma/Knee/Black Gamma 在 RX1 固件里被钳制，已明确跳过）。 |
+| **`--date-stamp ymd \| mdy \| dmy \| off`** | 隐藏 **复古日期打印**（`YYYY/MM/DD`、`MM/DD/YYYY`、`DD/MM/YYYY`） | 100% 易失 AV RAM `0x406E`/`0x406F`（`PA 0x83A02A14`）。 |
+| **`--zebra 95 \| 100 \| 100+ \| off`** *（实验性）* | 实时 **硬件斑马纹**（`PanelZebra` + `EvfZebra` 同步写入） | 100% 易失 AV RAM（`PA 0x83B2C4F8`, 64B）；标记为实验性（退出 USB 时显示重初始化可能在某些状态下重置 `PanelZebra[0]`）。 |
 
 > **免责声明**：本工具仅适用于 **Sony DSC-RX1 固件 1.00**。任何页表、ELF 头或 SHA-256 校验不匹配都会立即零写入中止。使用风险自负。
 
@@ -52,14 +70,22 @@ sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --apply --feature all
 # 2. 一次插线全套到位：35 字功能解锁 + α7 V 拟合 FL/FL2/FL3 三件套 + 机内中文菜单改名
 sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --apply --feature all --color fl-trio --rename-fl
 
-# 3. 自由组合色彩槽位（如红叶=FL2、轻淡=红镜黑白）
-sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --apply --feature none --color autumn=fl2-v2,light=bw-red25a
+# 3. 自由组合色彩槽位（如红叶=FL2、轻淡=Wratten #21 橙镜黑白）
+sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --apply --feature none --color autumn=fl2-v2,light=bw-orange21
 
-# 4. 只读状态检查
-sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --status --feature all --color status --color-slot all --rename-fl
+# 4. 扫街增强组合：1:1 方画幅 + 高感降噪真关 + Q98 直出画质 + 实验性 100% 斑马纹 + 复古日期打印
+sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --apply --feature none \
+  --aspect 1:1 --high-iso-nr off --jpeg-quality boost --zebra 100 --date-stamp ymd
 
-# 5. 一键软件恢复原厂（或直接拔电池约 10 秒）
-sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --restore --feature all --color restore --color-slot all --rename-fl
+# 5. 全模块只读状态检查
+sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --status --feature all \
+  --color status --color-slot all --rename-fl --aspect status --high-iso-nr status \
+  --bracket status --bracket-order status --jpeg-quality status --pp status --zebra status --date-stamp status
+
+# 6. 一键软件恢复原厂（易失 RAM 也可拔电池约 10 秒复原；画幅/降噪/包围可在菜单或本命令重置）
+sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --restore --feature all \
+  --color restore --color-slot all --rename-fl --aspect 1:1 --high-iso-nr off \
+  --bracket 0.7ev5 --bracket-order m0p --jpeg-quality restore --pp restore --zebra off --date-stamp off
 ```
 
 > **macOS 提示**：`libusb` 需要 `sudo`；每次退出服务模式后如需运行下一条命令，请**保持相机开机并拔插一次 USB 线**。
