@@ -999,6 +999,118 @@ def run_date_stamp(cam, mode: str, date_stamp: Optional[str]) -> int:
     return 0
 
 
+# Live Backup.bin (BK2) RAM mirror at PA 0x82EC0000 (cross-camera-safe dynamic BK2 directory lookup)
+BK2_RAM_PA = 0x82EC0000
+BK2_HDR_SHA256 = "12c0aa7de19c3703589fea043dd6d3aab24ec68a98a32bf35e2edc36d8fcc43b"
+AV_HIGH_ISO_NR_PA = 0x83A029E8  # AV 0x4019 live High ISO NR level (0=OFF, 1=LOW, 2=NORM, 3=HIGH)
+
+ASPECT_MAP: Dict[str, int] = {"4:3": 0x00, "3:2": 0x01, "16:9": 0x02, "1:1": 0x03}
+HIGH_ISO_NR_MAP: Dict[str, int] = {"off": 0x00, "low": 0x01, "normal": 0x02, "high": 0x03}
+BRACKET_STEP_MAP: Dict[str, int] = {
+    "0.3ev3": 0x00, "0.3ev5": 0x01, "0.5ev3": 0x02, "0.5ev5": 0x03,
+    "0.7ev3": 0x04, "0.7ev5": 0x05, "1.0ev3": 0x06, "2.0ev3": 0x07, "3.0ev3": 0x08,
+}
+BRACKET_ORDER_MAP: Dict[str, int] = {"m0p": 0x00, "0mp": 0x01}
+
+
+def bk2_verify_and_locate(cam, bkid: int, expected_attr: int, expected_def: int) -> Tuple[int, int]:
+    """Verify DSC-RX1 v1.00 BK2 header and dynamically resolve (byte_pa, cur_val) for a 1-byte BKID."""
+    hdr = read_aligned(cam, BK2_RAM_PA, 0x20)
+    if hdr[0x0C:0x10] != b"BK2\x00" or hashlib.sha256(hdr).hexdigest() != BK2_HDR_SHA256:
+        raise SystemExit(f"ABORT: live BK2 header @ PA {BK2_RAM_PA:#010x} mismatch! Nothing written.")
+    reg, sub = bkid >> 16, bkid & 0xFFFF
+    reg_bytes = read_aligned(cam, BK2_RAM_PA + 0x100 + reg * 6, 6)
+    cnt, base_idx = unpack_from("<HI", reg_bytes, 0)
+    if sub >= cnt:
+        raise SystemExit(f"ABORT: BKID {bkid:#010x} out of range (cnt={cnt}). Nothing written.")
+    ent = read_aligned(cam, BK2_RAM_PA + 0xA06 + (base_idx + sub) * 5, 5)
+    attr = ent[0]
+    off = ent[1] | (ent[2] << 8) | (ent[3] << 16)
+    sz = ent[4]
+    if attr != expected_attr or sz != 1:
+        raise SystemExit(
+            f"ABORT: BKID {bkid:#010x} unexpected descriptor (attr={attr:#x} want {expected_attr:#x}, sz={sz}). Nothing written."
+        )
+    pair = read_aligned(cam, BK2_RAM_PA + off, 2)
+    cur_val, def_val = pair[0], pair[1]
+    if def_val != expected_def:
+        raise SystemExit(
+            f"ABORT: BKID {bkid:#010x} factory_default={def_val:#x} != expected {expected_def:#x}. Nothing written."
+        )
+    return BK2_RAM_PA + off, cur_val
+
+
+def bk2_write_byte_aligned(cam, byte_pa: int, new_val: int) -> None:
+    """Safely update 1 byte inside BK2 live RAM using a 4-byte-aligned read-modify-write."""
+    w_pa = byte_pa & ~3
+    shift = byte_pa - w_pa
+    w_bytes = bytearray(read_aligned(cam, w_pa, 4))
+    w_bytes[shift] = new_val & 0xFF
+    payload = bytes(w_bytes)
+    kv = w_pa - 0x80000000 + 0xC0000000
+    cam.writeMemory(w_pa, payload)
+    if read_aligned(cam, w_pa, 4) != payload or read_aligned(cam, kv, 4) != payload:
+        raise SystemExit(f"ERROR: BK2 live RAM readback mismatch @ PA {w_pa:#010x}!")
+
+
+def run_bk2_settings(
+    cam,
+    mode: str,
+    aspect: Optional[str],
+    high_iso_nr: Optional[str],
+    bracket: Optional[str],
+    bracket_order: Optional[str],
+) -> int:
+    """Apply/inspect native hidden user settings via live BK2 RAM mirror (0x82EC0000)."""
+    if not any((aspect, high_iso_nr, bracket, bracket_order)):
+        return 0
+
+    print("\nInspecting live Backup.bin (BK2) RAM settings @ PA 0x82EC0000 ...", flush=True)
+    # (cli_val, label, bkid, attr, factory_def, name_to_val, av_sync_pa)
+    items = [
+        (aspect,        "Aspect Ratio (0x01070012)",   0x01070012, 0x60, 0x01, ASPECT_MAP,        None),
+        (high_iso_nr,   "High ISO NR  (0x01070107)",   0x01070107, 0x60, 0x02, HIGH_ISO_NR_MAP,   AV_HIGH_ISO_NR_PA),
+        (bracket,       "Bracket Step (0x01070141)",   0x01070141, 0x60, 0x00, BRACKET_STEP_MAP,  None),
+        (bracket_order, "BracketOrder (0x010700FE)",   0x010700FE, 0x50, 0x01, BRACKET_ORDER_MAP, None),
+    ]
+    wrote_any = False
+    for arg, label, bkid, attr, fdef, vmap, av_pa in items:
+        if not arg:
+            continue
+        inv_map = {v: k for k, v in vmap.items()}
+        byte_pa, cur = bk2_verify_and_locate(cam, bkid, attr, fdef)
+        eff_mode = "status" if arg == "status" else mode
+        cur_name = inv_map.get(cur, f"raw({cur:#x})")
+        extra = ""
+        if av_pa is not None:
+            av_cur = read_u32(cam, av_pa)
+            extra = f" | AV RAM {av_pa:#010x}={av_cur}"
+        print(f"  {label:28s} PA={byte_pa:#010x} cur={cur_name}({cur:#04x}, def={fdef:#04x}){extra}", flush=True)
+        if eff_mode == "status":
+            continue
+        want = fdef if eff_mode == "restore" else vmap[arg]
+        if eff_mode == "dry-run":
+            print(f"    -> dry-run: would set {inv_map.get(want, want)}({want:#04x})", flush=True)
+            continue
+        bk2_write_byte_aligned(cam, byte_pa, want)
+        if av_pa is not None:
+            av_payload = pack("<I", want)
+            av_kv = av_pa - 0x80000000 + 0xC0000000
+            cam.writeMemory(av_pa, av_payload)
+            if read_aligned(cam, av_pa, 4) != av_payload or read_aligned(cam, av_kv, 4) != av_payload:
+                raise SystemExit(f"ERROR: AV RAM sync readback mismatch @ PA {av_pa:#010x}!")
+        wrote_any = True
+        print(f"  OK  wrote {inv_map.get(want, want)}({want:#04x}) @ PA {byte_pa:#010x}", flush=True)
+
+    if wrote_any:
+        print(
+            "SUCCESS (bk2-settings): live settings updated. Tip: toggle the mode dial (e.g. P<->A) once "
+            "after unplugging USB if the LCD does not immediately refresh.",
+            flush=True,
+        )
+    return 0
+
+
 def parse_pp_spec(pp_arg: Optional[str]) -> Tuple[Optional[str], Optional[Tuple[int, ...]]]:
     if not pp_arg:
         return None, None
@@ -1070,14 +1182,19 @@ def verify_and_run(
     rename_fl: bool = False,
     date_stamp: Optional[str] = None,
     pp_arg: Optional[str] = None,
+    aspect: Optional[str] = None,
+    high_iso_nr: Optional[str] = None,
+    bracket: Optional[str] = None,
+    bracket_order: Optional[str] = None,
 ) -> int:
     rc1 = run_feature_patches(cam, mode, pgd_phys, selected_features)
     rc2 = run_color_pipeline(cam, mode, color_action, color_slot)
     rc3 = run_uxc_rename(cam, mode, pgd_phys, rename_fl)
     rc4 = run_date_stamp(cam, mode, date_stamp)
     rc5 = run_picture_profile(cam, mode, pp_arg)
+    rc6 = run_bk2_settings(cam, mode, aspect, high_iso_nr, bracket, bracket_order)
     print_av_cam_summary(cam)
-    return rc1 or rc2 or rc3 or rc4 or rc5
+    return rc1 or rc2 or rc3 or rc4 or rc5 or rc6
 
 
 def open_live_camera(driver_name: str):
@@ -1108,12 +1225,12 @@ def main() -> int:
         action="append",
         help=(
             "Comma-separated or repeatable RAW+JPEG feature(s): "
-            "teleconverter (default), picture-effect, picture-effect-core, ciz, soft-skin, all, none."
+            "teleconverter (default), picture-effect, picture-effect-core, ciz, soft-skin, auto-framing, date-stamp, all, none."
         ),
     )
     parser.add_argument(
         "--color",
-        help="Optional AV RAM Creative Style preset (smoke-test, fl-v1, fl2-v1, fl3-v1, bw-red25a, fl-trio, restore, status) or slot=preset mapping.",
+        help="Optional AV RAM Creative Style preset (smoke-test, fl-v1, fl2-v1, fl3-v1, bw-red25a, bw-orange21, bw-yellow8, bw-green11, fl-trio, restore, status) or slot=preset mapping.",
     )
     parser.add_argument(
         "--color-slot",
@@ -1135,6 +1252,26 @@ def main() -> int:
         "--pp",
         help="Hidden Picture Profile 6-axis Color Depth + Hue/Sat in AV RAM (cine-depth, film-portrait, restore, status, or R,G,B,C,M,Y,Sat,Hue).",
     )
+    parser.add_argument(
+        "--aspect",
+        choices=("1:1", "4:3", "3:2", "16:9", "status"),
+        help="Set native hidden aspect ratio via live BK2 RAM (1:1=4000x4000, 4:3=5344x4000, 3:2, 16:9).",
+    )
+    parser.add_argument(
+        "--high-iso-nr",
+        choices=("off", "low", "normal", "high", "status"),
+        help="Set true High ISO NR level including hidden OFF bypass via live BK2 + AV RAM.",
+    )
+    parser.add_argument(
+        "--bracket",
+        choices=("0.3ev3", "0.3ev5", "0.5ev3", "0.5ev5", "0.7ev3", "0.7ev5", "1.0ev3", "2.0ev3", "3.0ev3", "status"),
+        help="Set hidden 5-shot AE bracketing or 0.5/1.0EV step via live BK2 RAM.",
+    )
+    parser.add_argument(
+        "--bracket-order",
+        choices=("0mp", "m0p", "status"),
+        help="Set AE bracket order via live BK2 RAM (0mp = 0/-/+, m0p = -/0/+).",
+    )
     parser.add_argument("--pmca-dir", help="Path to Sony-PMCA-RE repository (or set PMCA_DIR env var).")
     parser.add_argument("--driver", default="libusb", choices=("libusb", "auto", "native"), help="PMCA USB driver (default: libusb).")
     parser.add_argument("--pgd", type=lambda x: int(x, 0), default=DEFAULT_PGD_PHYS, help="im.elf PGD physical address (default: 0x82be2000).")
@@ -1155,14 +1292,16 @@ def main() -> int:
 
     # If user explicitly runs `--restore --color-slot ...` without `--color`, don't touch color unless `--color` is given
     color_action = args.color
-    if not selected_features and not color_action and not args.rename_fl and not args.date_stamp and not args.pp:
+    has_any = any((selected_features, color_action, args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr, args.bracket, args.bracket_order))
+    if not has_any:
         raise SystemExit("ERROR: nothing selected.")
 
     if args.offline:
         if mode not in ("status", "dry-run"):
             raise SystemExit("ERROR: --offline only supports --status and --dry-run.")
         return verify_and_run(
-            OfflineCam(args.offline), mode, args.pgd, selected_features, color_action, args.color_slot, args.rename_fl, args.date_stamp, args.pp
+            OfflineCam(args.offline), mode, args.pgd, selected_features, color_action, args.color_slot,
+            args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr, args.bracket, args.bracket_order,
         )
 
     find_pmca(args.pmca_dir)
@@ -1216,7 +1355,8 @@ def main() -> int:
         auth.authenticate()
         try:
             rc = verify_and_run(
-                SonySenserCamera(device), mode, args.pgd, selected_features, color_action, args.color_slot, args.rename_fl, args.date_stamp, args.pp
+                SonySenserCamera(device), mode, args.pgd, selected_features, color_action, args.color_slot,
+                args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr, args.bracket, args.bracket_order,
             )
         finally:
             auth.stop()
