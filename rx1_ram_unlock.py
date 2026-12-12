@@ -1277,29 +1277,40 @@ def run_jpeg_quality(cam, mode: str, jpeg_quality: Optional[str]) -> int:
     return 0
 
 
-# Experimental Real-Time Hardware Zebra Stripes (VdfDisplayData in volatile AV RAM)
+# Real-Time Hardware Zebra Stripes (BK2 0x010701B8/B9/0354 + VdfDisplayData/VPH AV RAM)
+# Verified in libObj.so (0x40a092..0x40a0d8) + av-cam.bin (0xC34ADB4C -> 0xC34AD99A -> CXD4132 MMIO 0xF5045120 bit 20)
 VDF_DISPLAY_DATA_PA = 0x83B2B700
 VDF_VTABLE_VA = 0xC39AAD5C
-VDF_PANEL_ZEBRA_PA = 0x83B2C4F8  # 32B PanelZebra + 32B EvfZebra contiguous (64B)
-VDF_ZEBRA_ANCHOR_LEN = 96
-VDF_ZEBRA_ANCHOR_MASKED_SHA256 = "2ea9ab9198d1638007400cd2c3bef1cc745b864b76011a0e1bc52180ac6452d4"
-ZEBRA_IRE_MAP: Dict[str, int] = {"95": 0x5F, "100": 0x64, "100+": 0x68}
+VDF_OTHER_FUNC_ON_PA = 0x83B2BCCC  # byte [5] @ 0x83B2BCD1 is Zebra suppress flag
+VDF_PANEL_ZEBRA_PA = 0x83B2C4F8  # 32B PanelZebra + 32B EvfZebra + 32B HdmiZebra (96B)
+VPH_ZEBRA_DIRTY_PA = 0x83B8CEA8  # 4B dirty flag + 32B VPH ZebraParam @ 0x83B8CEAC (36B)
+ZEBRA_LEVEL_MAP: Dict[str, Tuple[int, int]] = {
+    # cli_name: (bk2_level_enum 0..7, ire_center)
+    "70":   (0, 70),
+    "75":   (1, 75),
+    "80":   (2, 80),
+    "85":   (3, 85),
+    "90":   (4, 90),
+    "95":   (5, 95),
+    "100":  (6, 100),
+    "100+": (7, 104),
+}
 
 
-def build_zebra_struct(ire_level: int, grey_level: int = 0x20) -> bytes:
-    """Build exact 32-byte Sony VdfDisplayData ZebraParam struct."""
+def build_zebra_struct(ire_level: int, output_sel: int = 1, enable: int = 1, grey_level: int = 0x20) -> bytes:
+    """Build exact 32-byte Sony VdfDisplayData / VPH ZebraParam struct."""
     upper = ire_level + 5
     lower = ire_level - 5
     return pack(
         "<IIBBBB4HBBB9x",
-        1, 1, grey_level, upper, lower, 0,
+        enable, output_sel, grey_level, upper, lower, 0,
         0, 0, 0, 0,
         grey_level, upper, lower,
     )
 
 
 def run_zebra(cam, mode: str, zebra: Optional[str]) -> int:
-    """Enable/disable experimental hardware Zebra Stripes in volatile AV RAM."""
+    """Enable/disable real-time hardware Zebra Stripes via BK2 (0x010701B8/B9/0354) + AV RAM."""
     if not zebra:
         return 0
     eff_mode = "status" if zebra == "status" else mode
@@ -1310,37 +1321,62 @@ def run_zebra(cam, mode: str, zebra: Optional[str]) -> int:
             f"ABORT: VdfDisplayData vtable anchor mismatch! "
             f"vdf={vtable:#010x} (want {VDF_VTABLE_VA:#010x}), sdf={[hex(x) for x in sdf_vt]}. Nothing written."
         )
+    bk_en_pa, bk_en_cur = bk2_verify_and_locate(cam, 0x010701B8, 0x50, 0x00)
+    bk_lv_pa, bk_lv_cur = bk2_verify_and_locate(cam, 0x010701B9, 0x50, 0x00)
+    bk_out_pa, bk_out_cur = bk2_verify_and_locate(cam, 0x01070354, 0x50, 0x01)
+
     cur_64 = read_aligned(cam, VDF_PANEL_ZEBRA_PA, 64)
     p_en, p_out, p_grey, p_hi, p_lo = unpack_from("<IIBBB", cur_64, 0)
     e_en, e_out, e_grey, e_hi, e_lo = unpack_from("<IIBBB", cur_64, 32)
+    ofo_word = read_aligned(cam, VDF_OTHER_FUNC_ON_PA + 4, 4)
     if p_en not in (0, 1) or e_en not in (0, 1):
         raise SystemExit(
             f"ABORT: unexpected PanelZebra/EvfZebra enable flags ({p_en}, {e_en}) @ PA {VDF_PANEL_ZEBRA_PA:#010x}. Nothing written."
         )
     print(
-        f"\nAV RAM Hardware Zebra @ PA {VDF_PANEL_ZEBRA_PA:#010x} (Panel+EVF 64B): "
+        f"\nHardware Zebra: BK2(0x010701b8={bk_en_cur}, 0x010701b9={bk_lv_cur}, 0x01070354={bk_out_cur:#x}) | "
+        f"suppress={ofo_word[1]} | AV RAM @ PA {VDF_PANEL_ZEBRA_PA:#010x}: "
         f"Panel={'ON' if p_en else 'OFF'}(lo={p_lo},hi={p_hi}) EVF={'ON' if e_en else 'OFF'}(lo={e_lo},hi={e_hi})",
         flush=True,
     )
     if eff_mode == "status":
         return 0
     if eff_mode == "restore" or zebra == "off":
-        payload = b"\x00" * 64
+        want_en, want_lv, want_out = 0, 0, 0x01  # factory default ZEBRA_OUT_DISP = 0x01 (Panel)
+        z_panel = build_zebra_struct(70, output_sel=1, enable=0)
+        z_hdmi = build_zebra_struct(70, output_sel=0, enable=0)
+        payload_96 = z_panel + z_panel + z_hdmi
+        want_ofo = bytes([ofo_word[0], 1, ofo_word[2], ofo_word[3]])
         lbl = "OFF"
     else:
-        entry = build_zebra_struct(ZEBRA_IRE_MAP[zebra])
-        payload = entry + entry
-        lbl = f"{zebra}% IRE"
+        want_lv, ire_c = ZEBRA_LEVEL_MAP[zebra]
+        want_en, want_out = 1, 0x03  # Panel(bit0) | EVF(bit1)
+        z_panel = build_zebra_struct(ire_c, output_sel=1, enable=1)
+        z_hdmi = build_zebra_struct(ire_c, output_sel=0, enable=1)
+        payload_96 = z_panel + z_panel + z_hdmi
+        want_ofo = bytes([ofo_word[0], 0, ofo_word[2], ofo_word[3]])
+        lbl = f"{zebra}% IRE (Panel+EVF)"
     if eff_mode == "dry-run":
-        print(f"Dry run complete (zebra): would write {lbl} (64B) to PA {VDF_PANEL_ZEBRA_PA:#010x}. Nothing written.", flush=True)
+        print(
+            f"Dry run complete (zebra): would set BK2(0x010701b8={want_en}, 0x010701b9={want_lv}, 0x01070354={want_out:#x}) "
+            f"+ AV RAM {lbl} @ PA {VDF_PANEL_ZEBRA_PA:#010x} & VPH PA {VPH_ZEBRA_DIRTY_PA:#010x}. Nothing written.",
+            flush=True,
+        )
         return 0
+    bk2_write_byte_aligned(cam, bk_en_pa, want_en)
+    bk2_write_byte_aligned(cam, bk_lv_pa, want_lv)
+    bk2_write_byte_aligned(cam, bk_out_pa, want_out)
+    cam.writeMemory(VDF_OTHER_FUNC_ON_PA + 4, want_ofo)
+    if read_aligned(cam, VDF_OTHER_FUNC_ON_PA + 4, 4) != want_ofo:
+        raise SystemExit("ERROR: OtherFunctionOn[5] readback mismatch!")
     kv = VDF_PANEL_ZEBRA_PA - 0x80000000 + 0xC0000000
-    cam.writeMemory(VDF_PANEL_ZEBRA_PA, payload)
-    if read_aligned(cam, VDF_PANEL_ZEBRA_PA, 64) != payload or read_aligned(cam, kv, 64) != payload:
+    cam.writeMemory(VDF_PANEL_ZEBRA_PA, payload_96)
+    if read_aligned(cam, VDF_PANEL_ZEBRA_PA, 96) != payload_96 or read_aligned(cam, kv, 96) != payload_96:
         raise SystemExit("ERROR: AV RAM Hardware Zebra readback mismatch!")
+    cam.writeMemory(VPH_ZEBRA_DIRTY_PA, pack("<I", 1) + z_panel)
     print(
-        f"SUCCESS (zebra): wrote {lbl} to PanelZebra & EvfZebra @ PA {VDF_PANEL_ZEBRA_PA:#010x} "
-        f"(experimental; USB-exit display re-init may clear on some states).",
+        f"SUCCESS (zebra): wrote {lbl} (BK2 0x010701B8={want_en}/B9={want_lv}/0354={want_out:#x} + AV PA {VDF_PANEL_ZEBRA_PA:#010x}).\n"
+        f"  Tip: toggle the mode dial (e.g. P<->A) or press Playback->Shutter once after unplugging USB to refresh live view.",
         flush=True,
     )
     return 0
@@ -1457,8 +1493,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--zebra",
-        choices=("95", "100", "100+", "off", "status"),
-        help="Experimental: enable/disable real-time Hardware Zebra Stripes (95/100/100+ IRE) in volatile AV RAM.",
+        choices=("70", "75", "80", "85", "90", "95", "100", "100+", "off", "status"),
+        help="Enable/disable real-time Hardware Zebra Stripes (70..100+ IRE) via BK2 (0x010701B8/B9/0354) + AV RAM.",
     )
     parser.add_argument("--pmca-dir", help="Path to Sony-PMCA-RE repository (or set PMCA_DIR env var).")
     parser.add_argument("--driver", default="libusb", choices=("libusb", "auto", "native"), help="PMCA USB driver (default: libusb).")

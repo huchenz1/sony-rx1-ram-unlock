@@ -53,7 +53,7 @@ On Simplified Chinese UI (`string_simplifiedchinese.uxc`), dynamically resolves 
 | **`--jpeg-quality boost \| restore`** | **Hardware-verified** | **Q98–99 Near-Lossless JPEG** (halves RX1's 188B SDF `QTBL_Y`/`QTBL_C` + refines `RetryQ` ladder) | 100% volatile AV RAM (`PA 0x83B2A454`, 188B, anchored on 3 trailing C++ vtables); persists across shooting until battery pull. |
 | **`--date-stamp ymd \| mdy \| dmy \| off`** | **Hardware-verified** | Hidden **Retro Date Stamp** (`YYYY/MM/DD`, `MM/DD/YYYY`, `DD/MM/YYYY`) | Dual-synced `BK2` (`0x010701BC` / `0x01070040`) + AV RAM `0x406E`/`0x406F` (`PA 0x83A02A14`). No in-camera menu switch exists — disable via `--date-stamp off`. |
 | **`--pp cine-depth \| film-portrait \| R,G,B,C,M,Y,Sat,Hue`** | *Offline-verified* | Hidden **Sony Picture Profile 6-axis Color Depth** + Hue/Sat (`-7..+7`) | 100% volatile AV RAM (`PA 0x83A026F0`, 8B, anchored on `av-cam.bin` C++ vtable quad) feeding BIONZ's live 3D-LUT engine. |
-| **`--zebra 95 \| 100 \| 100+ \| off`** | *Experimental / WIP* | Real-time **Hardware Zebra Stripes** (`PanelZebra` + `EvfZebra`) | Writes cleanly to `PA 0x83B2C4F8` (64B), **not yet visible on LCD after USB exit** — `libObj.so`'s `ZebraStateMgr` / `OtherFunctionOn` likely resets the display overlay on USB exit. |
+| **`--zebra 70..100+ \| off`** | **Hardware-verified** | Real-time **Hardware Zebra Stripes** (CXD4132 `0xF5045120` bit 20) | Syncs `BK2 0x010701B8` (`ZEBRA`), `0x010701B9` (`ZEBRA_LEVEL`, `0..7` = `70..100+`), `0x01070354` (`ZEBRA_OUT_DISP`) + AV RAM `OtherFunctionOn[5]` / `PanelZebra` / `VPH_ZEBRA`. Real-time diagonal zebra stripes verified live on RX1 LCD (`100+` IRE) and cleanly toggleable via `--zebra off`. |
 
 > **Disclaimer:** Strictly for **Sony DSC-RX1 firmware `1.00`**. The script aborts with zero writes if any ELF header, 4 KiB page SHA-256, or 1536B color table SHA-256 mismatches. Use at your own risk.
 
@@ -83,9 +83,9 @@ sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --apply --feature all -
 # 3. Custom color slot mapping (e.g. FL2 in Autumn Leaves + Wratten Orange #21 B&W in Light)
 sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --apply --feature none --color autumn=fl2-v2,light=bw-orange21
 
-# 4. Street photography combo: 1:1 square + High ISO NR OFF + Q98 JPEG boost + experimental Zebra 100% + Retro Date Stamp
+# 4. Street photography combo: 1:1 square + High ISO NR OFF + Q98 JPEG boost + Hardware Zebra 100+ + Retro Date Stamp
 sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --apply --feature none \
-  --aspect 1:1 --high-iso-nr off --jpeg-quality boost --zebra 100 --date-stamp ymd
+  --aspect 1:1 --high-iso-nr off --jpeg-quality boost --zebra 100+ --date-stamp ymd
 
 # 5. Read-only status inspection (all subsystems)
 sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --status --feature all \

@@ -53,7 +53,7 @@
 | **`--jpeg-quality boost \| restore`** | **真机已验证** | **直出 JPEG 画质解封（Q98–99 准无损）**，将 188B SDF 量化表减半并优化 `RetryQ` 阶梯 | 100% 易失 AV RAM（`PA 0x83B2A454`, 188B，锚定尾部 3 个 C++ 虚表）；实机确认跨拍摄常驻至拔电池。 |
 | **`--date-stamp ymd \| mdy \| dmy \| off`** | **真机已验证** | 隐藏 **复古日期打印**（`YYYY/MM/DD`、`MM/DD/YYYY`、`DD/MM/YYYY`） | `BK2`（`0x010701BC` / `0x01070040`）+ AV RAM `0x406E`/`0x406F`（`PA 0x83A02A14`）双写同步；机内无菜单开关，关闭请用 `--date-stamp off`。 |
 | **`--pp cine-depth \| film-portrait \| R,G,B,C,M,Y,Sat,Hue`** | *离线已验证* | 隐藏 **专业 Picture Profile 6 轴色彩深度** + 饱和度/色相（`-7..+7`） | 100% 易失 AV RAM（`PA 0x83A026F0`, 8B，锚定 `av-cam.bin` 四虚表）直驱 BIONZ 3D-LUT。 |
-| **`--zebra 95 \| 100 \| 100+ \| off`** | *实验性 / WIP* | 实时 **硬件斑马纹**（`PanelZebra` + `EvfZebra` 同步写入） | 已可安全写入 `PA 0x83B2C4F8`（64B），但**实测退 USB 后屏幕尚未显示斑马纹**（推测被 `libObj.so` 的 `ZebraStateMgr` / `OtherFunctionOn` 在退 USB 时重置，待后续排查）。 |
+| **`--zebra 70..100+ \| off`** | **真机已验证** | 实时 **硬件斑马纹**（CXD4132 `0xF5045120` bit 20 硅片硬件） | 同步写入 `BK2 0x010701B8` (`ZEBRA`)、`0x010701B9` (`ZEBRA_LEVEL`, `0..7` = `70..100+`)、`0x01070354` (`ZEBRA_OUT_DISP`) + AV RAM `OtherFunctionOn[5]` / `PanelZebra` / `VPH_ZEBRA`。真机 LCD 已成功点亮实时斜向硬件斑马纹（`100+` IRE），随时可通过 `--zebra off` 关闭。 |
 
 > **免责声明**：本工具仅适用于 **Sony DSC-RX1 固件 1.00**。任何页表、ELF 头或 SHA-256 校验不匹配都会立即零写入中止。使用风险自负。
 
@@ -73,9 +73,9 @@ sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --apply --feature all -
 # 3. 自由组合色彩槽位（如红叶=FL2、轻淡=Wratten #21 橙镜黑白）
 sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --apply --feature none --color autumn=fl2-v2,light=bw-orange21
 
-# 4. 扫街增强组合：1:1 方画幅 + 高感降噪真关 + Q98 直出画质 + 实验性 100% 斑马纹 + 复古日期打印
+# 4. 扫街增强组合：1:1 方画幅 + 高感降噪真关 + Q98 直出画质 + 硬件 100+ 斑马纹 + 复古日期打印
 sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --apply --feature none \
-  --aspect 1:1 --high-iso-nr off --jpeg-quality boost --zebra 100 --date-stamp ymd
+  --aspect 1:1 --high-iso-nr off --jpeg-quality boost --zebra 100+ --date-stamp ymd
 
 # 5. 全模块只读状态检查
 sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --status --feature all \
