@@ -132,3 +132,8 @@ Disassembling `nflasha3/kmod/unidrv1.ko` (`0x4660..0x4730`, `0x4AB4..0x4B64`) an
 ### 6.3 Exact `WBI1` Drop (`__wbi_drop` @ `vmlinux.bin:0xC003DAD4`) & `Backup.bin` Colors
 - Disassembly of `nflasha3/vmlinux.bin` (`base 0xC0018000`, `__wbi_drop` @ `0xC003DAD4`, `wbi_drop` @ `0xC003DC74`) confirms Sony invalidates `nflasha5` (`WBI1`) by writing **512 bytes of zeros** to sector 0 of `/dev/nflasha5` (`dd if=/dev/zero of=/dev/nflasha5 bs=512 count=1`). `Loader2.bin` detects `WBI: [WRN]SIG Invl`, executes a clean cold boot from `nflasha3` + `nflasha8`, and automatically rebuilds `WBI1` on the next normal power-off.
 - `FL / FL2 / FL3 (v2)` color tables live in unprotected `Backup.bin` (`0x00030001` & `0x00030008`, `attr=0x08`, bit 0 clear), committed via Sony's official `Backup_write` + `Backup_sync_all` (`Backup.bin` + `Backup.bak` dual-copy checksummed).
+
+### 5.7 Tone Curves, Portrait 3D-LUT & Leica B&W (`--tone-curve`, `--portrait-lut`, `--bw-leica`)
+- `0xC35DD4B2` composes Still/LV tone as BaseGamma (per Creative Style, 2048-entry) → Brightness → Contrast (7 x 1024-entry 10-bit curves, `PA 0x8395DF96`). Contrast -2/-1/+1/+2 are replaced with smooth monotonic filmic curves; Contrast 0 is untouched. `0x00030109` is the Miniature blur profile and `0x00030072` a debug flag mask — neither is touched.
+- Portrait (enum 4) reads its own 3D-LUT selector `0x00030001/08 +0x2F1`; setting it to `0x02` binds the otherwise unused `0x00030006` LUT to Portrait only. Presets are stored as zlib-XOR diffs against the stock table (no Sony bytes).
+- Curve shapes are analytic approximations of the target looks and are pending visual tuning on hardware.

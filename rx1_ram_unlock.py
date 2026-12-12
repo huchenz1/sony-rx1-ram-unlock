@@ -52,6 +52,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import math
 import os
 import sys
 import time
@@ -79,7 +80,7 @@ COLOR_TABLES: Tuple[Tuple[str, int, int], ...] = (
     ("0x00030008", 0xC3A08D9C, 0x83A08D9C),
 )
 
-# Exact masked 1536-byte SHA-256 of stock 0x00030001 & 0x00030008 (Sunset, Light, Autumn slots + AWB pull-in 0x3ee..0x3ff zeroed)
+# Exact masked 1536-byte SHA-256 of stock 0x00030001 & 0x00030008 (Sunset/Light/Autumn + AWB 0x3ee..0x3ff + Portrait LUT sel 0x2f1 zeroed)
 COLOR_TABLE_MASKED_SHA256: Dict[str, str] = {
     "0x00030001": "025b158b498e21f70d1fabdffe575f7f1cf2a6544d32d73d73b1f82e7474f0b2",
     "0x00030008": "025b158b498e21f70d1fabdffe575f7f1cf2a6544d32d73d73b1f82e7474f0b2",
@@ -279,6 +280,117 @@ def lut3d_transform(cur: bytes, target_key: str) -> Tuple[str, bytes]:
     if hashlib.sha256(out).hexdigest() != want_sha:
         raise SystemExit("ABORT: internal 3D-LUT target SHA-256 mismatch!")
     return cur_key, out
+
+
+# Portrait-exclusive second hardware 5x9x9 YCbCr 3D-LUT (0x00030006 @ PA 0x83A0839C, 1280B; selected via 0x00030001/08 +0x2F1 = 0x02)
+PORTRAIT_LUT_PA = 0x83A0839C
+PORTRAIT_LUT_STOCK_SHA256 = "d29a66c4aeb00311ecf1957c4b07530da6ecb4bcd4df628627c59e70ba73ddd2"
+PORTRAIT_LUT_PRESETS: Dict[str, Tuple[str, Optional[str], int, str]] = {
+    "stock": (
+        PORTRAIT_LUT_STOCK_SHA256,
+        None,
+        0x00,
+        "Factory Portrait (shares 0x00030004 LUT #0, +0x2F1=0x00)",
+    ),
+    "classic-neg": (
+        "66e5a318233db957508d8a38d1fc89948e6a9e7222a2aa5c08d75dacb8185be5",
+        "eNq9k11LwzAUhs/M0vUjDR2kLGzduulgzDm88Mab4f//F4KX3hRU6ke6muykdhSK7EMfKH16Ql6SnBTgP1C1bNuHjgsszxK4R+fcgX8HPWWyU0lACQohVY3YSnFUoFN3mTZy2gL7FhkiHDyEm9GytPOK4h3lszCVPM9f9cOAcdcPNCBkMkkNK2Q5n+6Y3UBsEAmAbwj3V6i/Xca0iDgaSykpjIci4hpvvbh/2Bh+3X5m349Zs3IAP7f5S9npSiUoH0plhzelrIU2VlhUK2xtSuiZQ36RVnhVCYxQ4vS6KE8oW0J6uyEdmHsQcXOkPJgMupiXrqaxD2/P6RxFCEDRTdmJafb1TPjQj40MXGD6Ui0vIwah9OF2kRK4GPK7q/WoA2QUbE7+g74BqZ1Tjw==",
+        0x02,
+        "Fuji Classic Negative (cyan-green shadows + warm peach highlights + muted cyan-teal skies + deep pine greens)",
+    ),
+    "gr-neg": (
+        "e1519af7d4f123befabc0264cc7e3bea2848ede6d56c3ce80ab39e673ace23c8",
+        "eNrVk09rwjAYh19Tu6ZJGlpIMfin1U0Q52SHXXaRff9v4X0XYYydjEt8k81VRNQh+FzyJPT9kTdJAa7Bek9+MHtyYmDrXwJvk/iSYhqEEZ9DSOJzCUGJzgqkv3VxI+dQYOHRGSIhRWSj7k/LX4gAISnjFlC6X9WOGTIdD7eMnqB0qL7t15HtBto5FcKKKvOB1jqGQVfl0pLOJ69vC8fR9ld+XK6aKydAdt4xlhtToayNQdmcFUiANHa4CTs8FFhkqTvkD+1FhhWOQpI2yjIIJDx8k0Iu3ZFKXnXamFfPhiWDz/d6jKIUoNhL2Yq77MeRYlCUTjoUxB3A9D4XkGkGz5M6AtKVLw/zXguiHl9c/Ad9A2UAPPY=",
+        0x02,
+        "Ricoh GR Negative Film (cool-neutral shadows + muted olive foliage + crisp cool skies + soft warm skin)",
+    ),
+    "classic-chrome": (
+        "fae3de1a098cd4af0ed3ad040136f4bfe59c6f38dcaa303f00dac3dbff844da6",
+        "eNrdk89rgzAYhl+rrkZjUIg09JftVihtV3bYZZey//+/2M67dIyR0RW3fImOYQ+DFTz0geCTT3zRvAh0QXUiP3yeyGUEdkJ4zsP9Rhh6rcBDsz90FZjXqNQhwBjLzBI2uaprqaq6hA870Vq/msXBRRQnBkg1npbExrFazCzzWxSEHAMxkf5+Q7OPODcii2yilAoxGcpMGNh2+fC4I/78/H19fdq3J/9pNETVCjw2gceuAvOU0SG/qVoETUygTkgCz+sHJL737OTLTOwtE6gZMkFHKpLpIHB55WZWxHh/KRdOpIQTU4oVKns9lzHygmQQgV8Bq+uMI1Ux7palj95Q3N9sRx78UbI7+w/6BmLPTGM=",
+        0x02,
+        "Fuji Classic Chrome (documentary desaturated blues/greens + warm highlight roll-off + restrained reds)",
+    ),
+}
+
+
+def portrait_lut_transform(cur: bytes, target_key: str) -> Tuple[str, bytes]:
+    """Identify current 0x00030006 state by SHA-256 and build exact 1280B target via reversible XOR diff."""
+    if len(cur) != LUT3D_SIZE:
+        raise SystemExit(f"ABORT: Portrait 3D-LUT size {len(cur)} != {LUT3D_SIZE}.")
+    cur_sha = hashlib.sha256(cur).hexdigest()
+    cur_key = next((k for k, (sha, _, _, _) in PORTRAIT_LUT_PRESETS.items() if sha == cur_sha), None)
+    if cur_key is None:
+        raise SystemExit(f"ABORT: 0x00030006 Portrait 3D-LUT SHA-256 {cur_sha[:16]}... unknown! Nothing written.")
+    cur_xor_b64 = PORTRAIT_LUT_PRESETS[cur_key][1]
+    stock = cur if cur_xor_b64 is None else bytes(a ^ b for a, b in zip(cur, zlib.decompress(base64.b64decode(cur_xor_b64))))
+    if hashlib.sha256(stock).hexdigest() != PORTRAIT_LUT_STOCK_SHA256:
+        raise SystemExit("ABORT: internal Portrait 3D-LUT stock reconstruction mismatch!")
+    want_sha, want_xor_b64, _, _ = PORTRAIT_LUT_PRESETS[target_key]
+    out = stock if want_xor_b64 is None else bytes(a ^ b for a, b in zip(stock, zlib.decompress(base64.b64decode(want_xor_b64))))
+    if hashlib.sha256(out).hexdigest() != want_sha:
+        raise SystemExit("ABORT: internal Portrait 3D-LUT target SHA-256 mismatch!")
+    return cur_key, out
+
+
+# Hardware 10-bit Filmic Tone Curves (ToneTbl_Contrast @ PA 0x8395DF96..0x83961795, FL3 pair7, B&W pair4)
+TONE_CONTRAST_SLOTS: Tuple[Tuple[str, int, str, str], ...] = (
+    ("portra",      0x8395E796, "3097b814823c0fe2a5cb9da9445bcff9dc513bd333811e564f02e00ee16a6598", "Contrast -2: Kodak Portra / DR200 soft highlight shoulder"),
+    ("classic-neg", 0x8395EF96, "b8985922f1f4607961f62dfebeddc474ba3f06559365c0d5fb36a128692f9fb3", "Contrast -1: Fuji Classic Neg matte-toe + soft shoulder"),
+    ("leica",       0x8395FF96, "821f98743232dceee379bd5a6ad339d5b7b28708b452f2c7da18500926607ded", "Contrast +1: Leica Q3/M11 crisp mid micro-contrast + gentle shoulder"),
+    ("scinetone",   0x83960796, "14979fff0ba59f137ec41d3bfa518fb48995613df1df6970b3fb19b4a6a36bb5", "Contrast +2: Sony S-Cinetone deep blacks + smooth roll-off"),
+)
+GAMMA_FL3_PAIRS: Tuple[Tuple[int, int, str], ...] = (
+    (0x8394BDC2, 0x83945D26, "643b8d224f8fa60cd470b96c738800c523cc0fa773c896a257e961f96768430d"),
+    (0x83953E92, 0x8394DDF6, "521bdbdd0bce5ff157bbb92f27922ba281735f9a79ff2c9de811d6733caacb82"),
+    (0x8395BF62, 0x83955EC6, "582463f79b0f90acb2948ad84291a89d76f0b2cecf90cfb2543284a6ca6f3ea8"),
+)
+GAMMA_BW_PAIRS: Tuple[Tuple[int, str], ...] = (
+    (0x83948D74, "1925e5dd03c979d8cd5113999fe59c89c31cb098be69e63d7ba31904b4252c68"),
+    (0x83950E44, "6c443dc5f6f1768662a04f9b3dd2138ef84194773c9656903648ab554c445702"),
+    (0x83958F14, "e75f87e7ba2a09e8042df72fc8df196dfaf1981b1b39bb932ecbffa6d0a66b7f"),
+)
+
+
+def make_filmic_tone_curve(mode: str) -> bytes:
+    """Generate a smooth, strictly monotonic 1024-entry 10-bit (0..1023) hardware tone curve."""
+    out = []
+    for i in range(1024):
+        x = i / 1023.0
+        if mode == "portra":
+            y = 0.008 + 0.992 * (x - 0.045 * math.sin(math.pi * x) * (x - 0.25) * 2.0)
+            if x > 0.65:
+                t = (x - 0.65) / 0.35
+                y -= 0.022 * (t * (1.0 - t)) * 4.0
+        elif mode == "classic-neg":
+            s = x - 0.055 * math.sin(2.0 * math.pi * x)
+            y = 0.018 + 0.982 * s
+        elif mode == "leica":
+            y = x - 0.050 * math.sin(2.0 * math.pi * x) * (1.0 - 0.35 * x)
+        elif mode == "scinetone":
+            y = x - 0.075 * math.sin(2.0 * math.pi * x) * (1.0 - 0.45 * x)
+        else:
+            raise ValueError(mode)
+        v = max(0, min(1023, int(round(y * 1023.0))))
+        if out and v < out[-1]:
+            v = out[-1]
+        out.append(v)
+    out[-1] = 1023
+    return pack("<1024H", *out)
+
+
+def make_leica_bw_gamma(stock_bytes: bytes) -> bytes:
+    """Apply a Leica Monochrom crisp S-curve onto RX1's isolated B&W Base Gamma (2048 x uint16)."""
+    vals = unpack_from("<2048H", stock_bytes, 0)
+    out = []
+    for v in vals:
+        y = v / 1023.0
+        y2 = y - 0.042 * math.sin(2.0 * math.pi * y) * (1.0 - 0.35 * y)
+        nv = max(0, min(1023, int(round(y2 * 1023.0))))
+        if out and nv < out[-1]:
+            nv = out[-1]
+        out.append(nv)
+    out[-1] = 1023
+    return pack("<2048H", *out)
 
 
 # Auto-Exposure / Program Line tables in volatile av-cam.bin .rodata (Psenzu engine @ 0xC368F800)
@@ -977,6 +1089,7 @@ def run_color_pipeline(cam, mode: str, color_action: Optional[str], slot_arg: st
             masked[sl.hs_still_off : sl.hs_still_off + 24] = b"\x00" * 24
             masked[sl.hs_movie_off : sl.hs_movie_off + 24] = b"\x00" * 24
         masked[0x3EE:0x400] = b"\x00" * 18
+        masked[0x2F1] = 0
         actual_sha = hashlib.sha256(masked).hexdigest()
         expected_sha = COLOR_TABLE_MASKED_SHA256[tbl_name]
         if actual_sha != expected_sha:
@@ -1686,6 +1799,7 @@ def run_awb(cam, mode: str, awb: Optional[str], awb_tint: Optional[str] = None) 
             masked[sl.hs_still_off : sl.hs_still_off + 24] = b"\x00" * 24
             masked[sl.hs_movie_off : sl.hs_movie_off + 24] = b"\x00" * 24
         masked[0x3EE:0x400] = b"\x00" * 18
+        masked[0x2F1] = 0
         if hashlib.sha256(masked).hexdigest() != COLOR_TABLE_MASKED_SHA256[tbl_name]:
             raise SystemExit(f"ABORT: AV RAM {tbl_name} @ PA {tbl_pa:#010x} masked SHA-256 mismatch! Nothing written.")
         t1_tables[tbl_name] = raw
@@ -2114,6 +2228,176 @@ def run_p_line(cam, mode: str, p_line: Optional[str]) -> int:
     return 0
 
 
+def write_2b_aligned(cam, pa: int, payload: bytes, label: str) -> None:
+    """Write an even-length payload at a 2-byte-aligned physical address via 4-byte-aligned RMW + PA/VA verify."""
+    pad_head = pa & 3
+    a_pa = pa - pad_head
+    a_len = ((pad_head + len(payload) + 3) // 4) * 4
+    buf = bytearray(read_aligned(cam, a_pa, a_len))
+    buf[pad_head : pad_head + len(payload)] = payload
+    chunk = bytes(buf)
+    kv = a_pa - 0x80000000 + 0xC0000000
+    cam.writeMemory(a_pa, chunk)
+    if read_aligned(cam, a_pa, a_len) != chunk or read_aligned(cam, kv, a_len) != chunk:
+        raise SystemExit(f"ERROR: {label} readback mismatch @ PA {pa:#010x}!")
+
+
+def run_portrait_lut(cam, mode: str, portrait_lut: Optional[str]) -> int:
+    """Bind & apply Portrait-exclusive 2nd hardware 5x9x9 3D-LUT (0x00030006 + 0x00030001/08 +0x2F1)."""
+    if not portrait_lut:
+        return 0
+    eff_mode = "status" if portrait_lut == "status" else mode
+    target_key = "stock" if (eff_mode == "restore" or portrait_lut == "stock") else portrait_lut
+
+    t1_tables: Dict[str, bytearray] = {}
+    for tbl_name, _tbl_va, tbl_pa in COLOR_TABLES:
+        raw = bytearray(read_aligned(cam, tbl_pa, COLOR_TABLE_SIZE))
+        masked = bytearray(raw)
+        for sl in COLOR_SLOTS.values():
+            masked[sl.mtx_off : sl.mtx_off + 18] = b"\x00" * 18
+            masked[sl.hs_still_off : sl.hs_still_off + 24] = b"\x00" * 24
+            masked[sl.hs_movie_off : sl.hs_movie_off + 24] = b"\x00" * 24
+        masked[0x3EE:0x400] = b"\x00" * 18
+        masked[0x2F1] = 0
+        if hashlib.sha256(masked).hexdigest() != COLOR_TABLE_MASKED_SHA256[tbl_name]:
+            raise SystemExit(f"ABORT: AV RAM {tbl_name} masked SHA-256 mismatch! Nothing written.")
+        t1_tables[tbl_name] = raw
+
+    cur_lut = read_aligned(cam, PORTRAIT_LUT_PA, LUT3D_SIZE)
+    cur_key, want_lut = portrait_lut_transform(cur_lut, "stock" if eff_mode == "status" else target_key)
+    cur_sel = t1_tables["0x00030001"][0x2F1]
+    print(
+        f"\nPortrait-Exclusive 2nd 3D-LUT (0x00030006 @ PA {PORTRAIT_LUT_PA:#010x}): "
+        f"current={cur_key} (+0x2F1={cur_sel:#04x})",
+        flush=True,
+    )
+    if eff_mode == "status":
+        return 0
+    _, _, want_sel, wdesc = PORTRAIT_LUT_PRESETS[target_key]
+    if eff_mode == "dry-run":
+        print(f"Dry run complete (portrait-lut): would apply '{target_key}' (+0x2F1={want_sel:#04x}) — {wdesc}. Nothing written.", flush=True)
+        return 0
+
+    kv = PORTRAIT_LUT_PA - 0x80000000 + 0xC0000000
+    cam.writeMemory(PORTRAIT_LUT_PA, want_lut)
+    if read_aligned(cam, PORTRAIT_LUT_PA, LUT3D_SIZE) != want_lut or read_aligned(cam, kv, LUT3D_SIZE) != want_lut:
+        raise SystemExit("ERROR: Portrait 3D-LUT 0x00030006 readback mismatch!")
+
+    for tbl_name, tbl_va, tbl_pa in COLOR_TABLES:
+        raw = t1_tables[tbl_name]
+        raw[0x2F1] = want_sel
+        w = bytes(raw[0x2F0:0x2F4])
+        cam.writeMemory(tbl_pa + 0x2F0, w)
+        if read_aligned(cam, tbl_pa + 0x2F0, 4) != w or read_aligned(cam, tbl_va + 0x2F0, 4) != w:
+            raise SystemExit(f"ERROR: Portrait LUT selector +0x2F1 readback mismatch in {tbl_name}!")
+
+    dirty_w = bytearray(read_aligned(cam, LUT3D_DIRTY_PA, 4))
+    dirty_w[0] = 1
+    cam.writeMemory(LUT3D_DIRTY_PA, bytes(dirty_w))
+    print(
+        f"SUCCESS (portrait-lut): applied '{target_key}' (+0x2F1={want_sel:#04x}) — {wdesc}.\n"
+        f"  Switch Creative Style to 'Portrait' (肖像) to activate! Standard / FL / FL2 / FL3 remain untouched.",
+        flush=True,
+    )
+    return 0
+
+
+def run_tone_curve(cam, mode: str, tone_curve: Optional[str]) -> int:
+    """Install 4 selectable 10-bit filmic hardware S-curves on Contrast -2/-1/+1/+2 + fix FL3 Base Gamma."""
+    if not tone_curve:
+        return 0
+    eff_mode = "status" if tone_curve == "status" else mode
+
+    # Inspect Contrast -2/-1/+1/+2 curves (2048B each)
+    states = []
+    targets: List[Tuple[str, int, bytes]] = []
+    for cname, pa, stock_sha, desc in TONE_CONTRAST_SLOTS:
+        cur = read_aligned(cam, pa - 2, 2052)[2 : 2 + 2048]
+        want = make_filmic_tone_curve(cname)
+        cur_sha = hashlib.sha256(cur).hexdigest()
+        want_sha = hashlib.sha256(want).hexdigest()
+        if cur_sha == stock_sha:
+            st = "stock"
+        elif cur_sha == want_sha:
+            st = "filmic"
+        else:
+            raise SystemExit(f"ABORT: ToneTbl_Contrast ({cname}) @ PA {pa:#010x} unexpected SHA-256 {cur_sha[:16]}...!")
+        states.append(f"{cname}={st}")
+        targets.append((desc, pa, want))
+
+    # Inspect Light/FL3 pair 7 Base Gamma (blend 70% Standard + 30% Light to fix over-bright highlights)
+    fl3_targets: List[Tuple[int, bytes]] = []
+    fl3_states = []
+    for fl3_pa, std_pa, stock_sha in GAMMA_FL3_PAIRS:
+        cur = read_aligned(cam, fl3_pa - 2, 4100)[2 : 2 + 4096]
+        std = read_aligned(cam, std_pa - 2, 4100)[2 : 2 + 4096]
+        cur_sha = hashlib.sha256(cur).hexdigest()
+        std_vals = unpack_from("<2048H", std, 0)
+        if cur_sha == stock_sha:
+            cur_vals = unpack_from("<2048H", cur, 0)
+            blended = pack("<2048H", *[min(1023, int(round(0.70 * s + 0.30 * c))) for s, c in zip(std_vals, cur_vals)])
+            fl3_states.append("stock")
+            fl3_targets.append((fl3_pa, blended))
+        else:
+            fl3_states.append("calibrated")
+
+    print(f"\nHardware 10-bit Filmic Tone Curves: {', '.join(states)} | FL3_Gamma={fl3_states[0]}", flush=True)
+    if eff_mode == "status":
+        return 0
+    if eff_mode == "restore" or tone_curve == "stock":
+        print("Note: ToneTbl_Contrast & FL3 Base Gamma live in volatile AV RAM — pull battery (~10s) to restore 100% stock.", flush=True)
+        return 0
+    if eff_mode == "dry-run":
+        print("Dry run complete (tone-curve): would write 4 filmic S-curves (Contrast -2/-1/+1/+2) + calibrated FL3 Base Gamma. Nothing written.", flush=True)
+        return 0
+
+    for desc, pa, want in targets:
+        write_2b_aligned(cam, pa, want, desc)
+    for fl3_pa, blended in fl3_targets:
+        write_2b_aligned(cam, fl3_pa, blended, f"FL3 Gamma {fl3_pa:#010x}")
+    print(
+        "SUCCESS (tone-curve): installed 4 selectable 10-bit filmic curves + calibrated FL3 Base Gamma!\n"
+        "  Dial Contrast in-camera (0 = stock linear):\n"
+        "    Contrast -2 = Kodak Portra / DR200 soft highlight shoulder\n"
+        "    Contrast -1 = Fuji Classic Neg matte-toe + soft shoulder\n"
+        "    Contrast +1 = Leica Q3/M11 crisp mid micro-contrast + gentle shoulder\n"
+        "    Contrast +2 = Sony S-Cinetone deep clean blacks + smooth roll-off",
+        flush=True,
+    )
+    return 0
+
+
+def run_bw_leica(cam, mode: str, bw_leica: Optional[str]) -> int:
+    """Apply Leica Monochrom S-curve onto RX1's isolated B&W Base Gamma (pair 4, volatile AV RAM)."""
+    if not bw_leica:
+        return 0
+    eff_mode = "status" if bw_leica == "status" else mode
+
+    targets: List[Tuple[int, bytes]] = []
+    st_list = []
+    for pa, stock_sha in GAMMA_BW_PAIRS:
+        cur = read_aligned(cam, pa, 4096)
+        cur_sha = hashlib.sha256(cur).hexdigest()
+        if cur_sha == stock_sha:
+            st_list.append("stock")
+            targets.append((pa, make_leica_bw_gamma(cur)))
+        else:
+            st_list.append("leica")
+    print(f"\nLeica Monochrom B&W Base Gamma (pair 4 isolated): current={st_list[0]}", flush=True)
+    if eff_mode == "status":
+        return 0
+    if eff_mode == "restore" or bw_leica == "stock":
+        print("Note: B&W Base Gamma lives in volatile AV RAM — pull battery (~10s) to restore 100% stock.", flush=True)
+        return 0
+    if eff_mode == "dry-run":
+        print("Dry run complete (bw-leica): would apply Leica Monochrom S-curve to isolated B&W pair 4 Gamma. Nothing written.", flush=True)
+        return 0
+    for pa, want in targets:
+        write_2b_aligned(cam, pa, want, f"B&W Gamma {pa:#010x}")
+    print("SUCCESS (bw-leica): applied Leica Monochrom S-curve to isolated B&W slot (zero effect on color styles)!", flush=True)
+    return 0
+
+
 def verify_and_run(
     cam,
     mode: str,
@@ -2139,6 +2423,9 @@ def verify_and_run(
     lut3d: Optional[str] = None,
     iso_auto_min_ss: Optional[str] = None,
     p_line: Optional[str] = None,
+    portrait_lut: Optional[str] = None,
+    tone_curve: Optional[str] = None,
+    bw_leica: Optional[str] = None,
 ) -> int:
     rc1 = run_feature_patches(cam, mode, pgd_phys, selected_features)
     rc2 = run_color_pipeline(cam, mode, color_action, color_slot)
@@ -2156,8 +2443,14 @@ def verify_and_run(
     rc14 = run_lut3d(cam, mode, lut3d)
     rc15 = run_iso_auto_min_ss(cam, mode, iso_auto_min_ss)
     rc16 = run_p_line(cam, mode, p_line)
+    rc17 = run_portrait_lut(cam, mode, portrait_lut)
+    rc18 = run_tone_curve(cam, mode, tone_curve)
+    rc19 = run_bw_leica(cam, mode, bw_leica)
     print_av_cam_summary(cam)
-    return rc1 or rc2 or rc3 or rc4 or rc5 or rc6 or rc7 or rc8 or rc9 or rc10 or rc11 or rc12 or rc13 or rc14 or rc15 or rc16
+    return (
+        rc1 or rc2 or rc3 or rc4 or rc5 or rc6 or rc7 or rc8 or rc9 or rc10
+        or rc11 or rc12 or rc13 or rc14 or rc15 or rc16 or rc17 or rc18 or rc19
+    )
 
 
 def open_live_camera(driver_name: str):
@@ -2290,6 +2583,21 @@ def main() -> int:
         choices=("wide", "street", "stock", "status"),
         help="Set P-mode Still Capture Program Line in volatile AV RAM (wide=F/2.0+1/125s, street=F/2.0+1/250s, stock).",
     )
+    parser.add_argument(
+        "--portrait-lut",
+        choices=("classic-neg", "gr-neg", "classic-chrome", "stock", "status"),
+        help="Bind Portrait slot to 2nd hardware 5x9x9 3D-LUT 0x00030006 (classic-neg, gr-neg, classic-chrome, stock).",
+    )
+    parser.add_argument(
+        "--tone-curve",
+        choices=("filmic", "stock", "status"),
+        help="Install 4 selectable 10-bit filmic hardware S-curves on Contrast -2/-1/+1/+2 + calibrate FL3 Base Gamma in AV RAM.",
+    )
+    parser.add_argument(
+        "--bw-leica",
+        choices=("on", "stock", "status"),
+        help="Apply Leica Monochrom S-curve onto RX1's isolated B&W Base Gamma (pair 4) in volatile AV RAM.",
+    )
     parser.add_argument("--pmca-dir", help="Path to Sony-PMCA-RE repository (or set PMCA_DIR env var).")
     parser.add_argument("--driver", default="libusb", choices=("libusb", "auto", "native"), help="PMCA USB driver (default: libusb).")
     parser.add_argument("--pgd", type=lambda x: int(x, 0), default=DEFAULT_PGD_PHYS, help="im.elf PGD physical address (default: 0x82be2000).")
@@ -2314,7 +2622,7 @@ def main() -> int:
         selected_features, color_action, args.rename_fl, args.date_stamp, args.pp,
         args.aspect, args.high_iso_nr, args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
         args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
-        args.iso_auto_min_ss, args.p_line,
+        args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica,
     ))
     if not has_any:
         raise SystemExit("ERROR: nothing selected.")
@@ -2327,7 +2635,7 @@ def main() -> int:
             args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
             args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
             args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
-            args.iso_auto_min_ss, args.p_line,
+            args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica,
         )
 
     find_pmca(args.pmca_dir)
@@ -2385,7 +2693,7 @@ def main() -> int:
                 args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
                 args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
                 args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
-                args.iso_auto_min_ss, args.p_line,
+                args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica,
             )
         finally:
             auth.stop()
