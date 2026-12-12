@@ -1,6 +1,6 @@
 # sony-rx1-ram-unlock
 
-**初代 Sony DSC-RX1（固件 `1.00`）纯 RAM 功能解锁、α7 V 实测拟合 `FL / FL2 / FL3` 硬件胶片色彩管线与机内菜单改名工具。**
+**初代 Sony DSC-RX1（固件 `1.00`）纯 RAM 解锁 + 拔电池永久持久化（两阶段零盲飞 CoW `TPZL` & `Backup.bin`）、α7 V 实测拟合 `FL / FL2 / FL3` 硬件胶片色彩与机内菜单改名工具。**
 
 [English README (README.md)](README.md) · [技术原理与地址表 (docs/TECHNICAL.md)](docs/TECHNICAL.md)
 
@@ -89,6 +89,46 @@ sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --restore --feature all
 ```
 
 > **macOS 提示**：`libusb` 需要 `sudo`；每次退出服务模式后如需运行下一条命令，请**保持相机开机并拔插一次 USB 线**。
+
+---
+
+## 拔电池永久持久化（`rx1_persist.py` — 已真机实测拔电池不复原！）
+
+如果你希望解锁功能与 `FL / FL2 / FL3` 色彩**脱离电脑、关机换电池永久保留**，`rx1_persist.py` 提供两套已真机验证的持久化路线（基于 `Sony-PMCA-RE` `UpdaterShell`）：
+
+### 路线 A — 仅永久化胶片色彩（`--backup-colors-only`，极低风险）
+通过索尼官方内核 `Backup_write` + `Backup_sync_all` 写入未保护的 `Backup.bin`（`0x00030001` & `0x00030008`），不触碰 `nflasha8` 或 `WBI1`：
+```bash
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --backup-colors-only --apply
+# 随时一键还原原厂色彩：
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --backup-colors-only --restore
+```
+
+### 路线 C — 全套拔电池永久化（`--stage` → `--verify-and-activate`，已真机实测通过！）
+将 **全部 39 字机内带开关的 `RAW+JPEG` 解锁**（智能远摄、清晰影像缩放 2× / 数码变焦 4× 含变焦快捷键、11 种单帧照片效果、美肤、自动人像构图）、**简体中文 `FL / FL2 / FL3` 菜单改名** 与 **`FL / FL2 / FL3 (v2)` 色彩** 彻底永久固化，采用 **「Append-Only CoW `TPZL` 两阶段零盲飞」** 架构：
+
+- **原厂 31.25 MB `nflasha8` 数据（`0x00002000..0x01DCCD60`）一字节不动！**
+- **阶段 1（`--stage`）**：只把改动的 6 个 64 KiB `TPZL` 块（145.5 KiB，补齐 2×128 KiB 擦除块）追加到 `0x01E00000` 空白 `0xFF` 区，翻转第 0 块（128 KiB）TOC 并 MD5 回读校验，然后置位 `/setting/updater/mode` 让 `Loader2.bin` **直接重启回全新 `nflasha1` 升级模式（绝不盲启主系统）**。
+- **阶段 2（`--verify-and-activate`）**：全新 `nflasha1` 内核调用 **CXD4132 真机硬件 LZ77 引擎**现场只读挂载 `/dev/dnflasha8`，对 **全部 14 个文件**（3 个改动文件 + 6 个同块邻接文件 + `im.elf` + `bootin.elf`）逐一核验 MD5；任何一项不符立刻自动写回第 0 块原厂 TOC（0 变砖）；只有 14/14 全部命中后，才按索尼原厂 `__wbi_drop()` 清零 `/dev/nflasha5` 第 0 扇区 512 字节并退出冷启动。
+- **0.2 秒一键还原原厂（`--restore`）**：写回原厂第 0 块 128 KiB TOC + 恢复原厂 `Backup.bin` + 清 `WBI1`，逐字节回到出厂固件。
+
+```bash
+# 0. 离线 62 MB TPZL 全解码 + 14 文件 MD5 + 秒级回滚自检（无需插相机）
+python3 rx1_persist.py --offline-check --nflasha8 /path/to/your_backup/nflasha8
+
+# 1. 纯只读真机体检（可选 --dump-bootloader 导出 EXBL 引导程序）
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --probe --nflasha8 /path/to/your_backup/nflasha8
+
+# 2. 阶段 1：写入 CoW 块与第 0 块 TOC，并直接重启回全新 nflasha1
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --stage --nflasha8 /path/to/your_backup/nflasha8 --i-understand-no-button-recovery
+
+# 3. 阶段 2：在全新 nflasha1 里真机硬件挂载校验全部 14 文件 MD5，通过后清 WBI1 放行冷启动
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --verify-and-activate --nflasha8 /path/to/your_backup/nflasha8 --i-understand-no-button-recovery
+
+# 4. 冷启动进取景画面后，用电源拨杆正常关机一次（等卡灯灭后多等 5 秒），让相机重建新 WBI1；之后拔电池永不复原！
+```
+
+> **Bootloader 安全警示**：反编译 DSC-RX1 v1.00 `EXBL` `Loader2.bin`（Ver 31.32.00）已证实初代 RX1 **没有任何物理按键组合可强进升级模式**（`boot_is_updater` 只认主板硬件引脚寄存器 `0xF3060000` 和 `/setting/updater/mode`）。执行 `--stage` / `--verify-and-activate` 前务必保证电量 > 50%、USB 连接稳固，风险自负。
 
 ---
 

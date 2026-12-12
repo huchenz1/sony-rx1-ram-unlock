@@ -93,3 +93,26 @@ Because `BKID_SDF_USE_STD_QTBL` (`PA 0x83BF2EA0`) is `0`, `ModuleEncodeJpegBase.
 ### 5.3 Volatile AV RAM Picture Profile 6-Axis Color Depth (`PA 0x83A026F0`, 8B) & Experimental Hardware Zebra (`PA 0x83B2C4F8`, 64B)
 - **Picture Profile 6-Axis**: Anchored on the `av-cam.bin` C++ vtable quad (`[0x83B2B700] == 0xC39AAD5C` + `[0x83B2A510..+12]`) and `PP_GAMMA_TYPE == 0` (live testing showed `+0x1C..+0x27` BlackGamma/Knee/Detail bytes mutate at runtime). Writes 8 signed `int8` fields (`R, G, B, C, M, Y` Color Depth + `Sat` + `Hue`, range `-7..+7`) at `PA 0x83A026F0..0x83A026F7`.
 - **Hardware Zebra Stripes (Experimental / WIP)**: Anchored on the same C++ vtable quad; populates the 32-byte `PanelZebra` (`PA 0x83B2C4F8`) and `EvfZebra` (`PA 0x83B2C518`) structs. Live testing revealed that RX1's firmware initializes `lo=65, hi=75` (70% IRE, `enable=0`) in shooting mode, but writing `enable=1` during USB mode does **not yet show Zebra stripes on the LCD after USB exit** — `libObj.so`'s `ZebraStateMgr` / `VdfDisplayData::OtherFunctionOn` (`PA 0x83B2BCCC`) likely re-suppresses Zebra when leaving USB mode (tracked as WIP).
+
+---
+
+## 6. Battery-Pull Persistence Architecture (`rx1_persist.py`, Hardware-Verified)
+
+### 6.1 `EXBL` Bootloader (`Loader2.bin` Ver `31.32.00`) Decompilation Findings
+Dumping the 128 KiB OneNAND `EXBL` bootloader via `UpdaterShell` (`dumpBootloader`) and disassembling `Loader2.bin` (`loadaddr 0xA01ED800`, built Oct 4 2012) establishes two critical facts:
+1. **No physical button combo forces Updater Mode**: `boot_init_mode` enters `BOOTMODE = 3 (<UPDATER>)` via a single function `boot_is_updater()` (`0xA01EFCFC..0xA01EFD34`), which checks only:
+   - `0xA01EFCE0`: Hardware motherboard strapping register `(*(0xF3060000) >> 8) & 0xF == 2` AND BootROM SRAM handover `*(0xA0010024) == 4` (factory test jig, not any user button).
+   - `0xA01EFD0E..0xA01EFD2C`: Mounting `/dev/nflasha2` (FAT12) and checking whether `\updater\mode` exists.
+2. **`/setting/updater/mode` Zero-Blind-Flight Re-Entry**: `UpdaterShell`'s `libupdaterbody.so` `EXIT` command cleanly unmounts `/setting` without deleting `/setting/updater/mode`, while `nflasha1`'s `execute_ufp.sh` removes `/setting/updater/mode` on boot (since `/setting/updater/comp` exists). Therefore, touching `/setting/updater/mode` at the end of Phase 1 causes `Loader2.bin` to reboot **straight back into a fresh `nflasha1` kernel** (never touching `nflasha8` during boot!) without risking an infinite Updater loop.
+
+### 6.2 Append-Only Copy-on-Write (`CoW`) `TPZL` Design (`unidrv1.ko` Disassembly)
+Disassembling `nflasha3/kmod/unidrv1.ko` (`0x4660..0x4730`, `0x4AB4..0x4B64`) and `nflasha1/kmod/unidrv1.ko` (`write_sectors_autoerase` @ `0x6F10`) proves:
+- `/dev/dnflasha8` (`TPZL`, `blog=16`, `toff=0x18`, `tlen=0x1D90`, 946 × 64 KiB entries) has **zero RSA/CRC/SHA verification** and **zero contiguity requirement** between TOC entries: block reads simply look up `(offset, length) = TOC[idx]` and feed `mms_map_blks` → hardware LZ77 decoder `meno_submit_ldec`.
+- Stock `nflasha8` uses `31,247,712` bytes (`0x00000000..0x01DCCD60`) out of `99,614,720` bytes (`95 MiB`), leaving **`68.36 MiB` of pure `0xFF` slack** and already containing 643 uncompressed `0x0F 00 00 10` 4 KiB chunks.
+- All 39 hardware-verified `libSysDef.so`/`libObj.so` words + 5 Simplified Chinese `string_simplifiedchinese.uxc` renames modify only **80 bytes** across **6 `TPZL` entries** (`[182, 236, 237, 238, 239, 323]`, `148,944` bytes total).
+- **Phase 1 (`--stage`)** appends those 6 entries into verified `0xFF` slack at `0x01E00000` (2× 128 KiB erase blocks, leaving all 31.25 MiB of stock data untouched), updates block 0 TOC (128 KiB), verifies MD5 readback, and reboots straight back into fresh `nflasha1`.
+- **Phase 2 (`--verify-and-activate`)** mounts `/dev/dnflasha8` read-only through RX1's live CXD4132 hardware LZ77 engine and verifies **14 / 14 exact MD5s** (all 3 patched files + all 9 neighbor files in the 6 touched `TPZL` entries + `/bin/im.elf` + `/bin/bootin.elf`) BEFORE dropping `WBI1` (auto-rolling back block 0 TOC on any error).
+
+### 6.3 Exact `WBI1` Drop (`__wbi_drop` @ `vmlinux.bin:0xC003DAD4`) & `Backup.bin` Colors
+- Disassembly of `nflasha3/vmlinux.bin` (`base 0xC0018000`, `__wbi_drop` @ `0xC003DAD4`, `wbi_drop` @ `0xC003DC74`) confirms Sony invalidates `nflasha5` (`WBI1`) by writing **512 bytes of zeros** to sector 0 of `/dev/nflasha5` (`dd if=/dev/zero of=/dev/nflasha5 bs=512 count=1`). `Loader2.bin` detects `WBI: [WRN]SIG Invl`, executes a clean cold boot from `nflasha3` + `nflasha8`, and automatically rebuilds `WBI1` on the next normal power-off.
+- `FL / FL2 / FL3 (v2)` color tables live in unprotected `Backup.bin` (`0x00030001` & `0x00030008`, `attr=0x08`, bit 0 clear), committed via Sony's official `Backup_write` + `Backup_sync_all` (`Backup.bin` + `Backup.bak` dual-copy checksummed).

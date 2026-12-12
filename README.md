@@ -1,6 +1,6 @@
 # sony-rx1-ram-unlock
 
-**RAM-only `RAW+JPEG` feature unlocks, Sony α7 V-fitted `FL / FL2 / FL3` film color science, and live UI menu renaming for the original Sony DSC-RX1 (firmware `1.00`).**
+**RAM-only & battery-pull-persistent `RAW+JPEG` feature unlocks, Sony α7 V-fitted `FL / FL2 / FL3` hardware film color science, and live UI menu renaming for the original Sony DSC-RX1 (firmware `1.00`).**
 
 [中文说明 (README_zh.md)](README_zh.md) · [Technical Architecture (docs/TECHNICAL.md)](docs/TECHNICAL.md)
 
@@ -99,6 +99,46 @@ sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --restore --feature all
 ```
 
 > **macOS note**: `sudo` is required for `libusb`. Between consecutive runs, **unplug and replug the USB cable once while keeping the camera powered ON** so macOS releases the previous session cleanly.
+
+---
+
+## Battery-Pull Persistence (`rx1_persist.py` — Hardware-Verified!)
+
+If you want your unlocks and `FL / FL2 / FL3` film colors to **survive power-off and battery removal** (zero computer needed after setup), **`rx1_persist.py`** offers two hardware-verified persistence tiers via `Sony-PMCA-RE` `UpdaterShell` (`nflasha1`):
+
+### Route A — Color Science Only (`--backup-colors-only`, Very Low Risk)
+Writes the α7 V-fitted `FL / FL2 / FL3 (v2)` tables into Sony's unprotected `Backup.bin` ISP properties (`0x00030001` & `0x00030008`) via Sony's official kernel `Backup_write` + `Backup_sync_all`. Never touches `nflasha8` or `WBI1`.
+```bash
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --backup-colors-only --apply
+# Restore stock colors anytime:
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --backup-colors-only --restore
+```
+
+### Route C — Full Battery-Pull Persistence (`--stage` → `--verify-and-activate`, Hardware-Verified!)
+Persists **all 39 menu-switchable `RAW+JPEG` unlock words** (Smart Teleconverter, Clear Image Zoom 2× / Digital Zoom 4× + Zoom key, 11 single-frame Picture Effects, Soft Skin, Auto Portrait Framing), **Simplified Chinese `FL / FL2 / FL3` menu labels**, and **`FL / FL2 / FL3 (v2)` colors** permanently across battery pulls using an **Append-Only Copy-on-Write (`CoW`) `TPZL` Two-Phase Zero-Blind-Flight** protocol:
+
+- **Original 31.25 MiB of `nflasha8` data (`0x00002000..0x01DCCD60`) is NEVER modified or erased.**
+- **Phase 1 (`--stage`)**: Appends only the 6 modified 64 KiB `TPZL` entries (`145.5 KiB`, padded to 2× 128 KiB erase blocks) into verified `0xFF` empty slack at `0x01E00000`, flips block 0 TOC (`128 KiB`) with MD5 readback, and touches `/setting/updater/mode` so `Loader2.bin` reboots **straight back into fresh `nflasha1` Updater Mode** (never blind-booting `nflasha8`!).
+- **Phase 2 (`--verify-and-activate`)**: Fresh `nflasha1` kernel + real CXD4132 hardware LZ77 silicon (`meno_submit_ldec`) mounts `/dev/dnflasha8` read-only and verifies **14 / 14 exact MD5s** (all 3 patched files + all 9 neighbor files in the 6 touched `TPZL` entries + `im.elf` + `bootin.elf`). On ANY mismatch, it automatically restores the stock 128 KiB block 0 TOC while still safely in `nflasha1`. Only when 14/14 pass 100%, it drops `WBI1` (`512B` zeros on `/dev/nflasha5` sector 0) and exits into a clean cold boot!
+- **Instant 1-block rollback (`--restore`)**: Writes back the original 128 KiB block 0 TOC + stock `Backup.bin` + drops `WBI1` to return to 100% bit-exact stock firmware.
+
+```bash
+# 0. Offline 62 MB TPZL + 14-file ext2 + rollback self-check (no USB)
+python3 rx1_persist.py --offline-check --nflasha8 /path/to/your_backup/nflasha8
+
+# 1. Read-only live probe (also optionally dumps OneNAND EXBL bootloader)
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --probe --nflasha8 /path/to/your_backup/nflasha8
+
+# 2. Phase 1: Stage CoW blocks + TOC and reboot straight back into fresh nflasha1
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --stage --nflasha8 /path/to/your_backup/nflasha8 --i-understand-no-button-recovery
+
+# 3. Phase 2: Live CXD4132 hardware mount/MD5 verify all 14 files, then drop WBI1 & cold boot
+sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --verify-and-activate --nflasha8 /path/to/your_backup/nflasha8 --i-understand-no-button-recovery
+
+# 4. After cold boot: power OFF normally once with the power switch so RX1 rebuilds WBI1!
+```
+
+> **Important Bootloader Warning**: Decompilation of DSC-RX1 v1.00 `EXBL` `Loader2.bin` (`Ver 31.32.00`) proves there is **NO physical camera button combination** to force Updater Mode (`boot_is_updater` checks only motherboard strap register `0xF3060000` and `/setting/updater/mode`). Always ensure battery > 50% and stable USB before running `--stage` / `--verify-and-activate`.
 
 ---
 
