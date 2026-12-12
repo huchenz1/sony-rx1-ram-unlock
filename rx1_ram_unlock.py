@@ -1172,6 +1172,175 @@ def run_picture_profile(cam, mode: str, pp_arg: Optional[str]) -> int:
     return 0
 
 
+# Volatile AV RAM SDF JPEG Q-Table & Retry-Q Ladder (0x83B2A454..0x83B2A50F, 188B = 47 u32)
+SDF_JPEG_PAGE_PA = 0x83B2A000
+SDF_JPEG_AV_PA = 0x83B2A454
+SDF_JPEG_PAGE_OFF = 0x454
+SDF_JPEG_BLOCK_SIZE = 188
+SDF_JPEG_PAGE_MASKED_SHA256 = "ca567fdcdb96a2824f395dc9ca284a68158f39bfa6bd66f00569b7e02988a32a"
+SDF_USE_STD_QTBL_PA = 0x83BF2EA0
+
+STOCK_QTBL_C = bytes([
+    2, 2, 2, 2, 2, 2, 3, 2, 2, 3, 6, 3, 2, 3, 6, 12,
+    6, 4, 4, 6, 12, 15, 12, 7, 5, 7, 12, 15, 15, 15, 13, 9,
+    9, 13, 15, 15, 15, 15, 15, 14, 15, 15, 15, 15, 15, 15, 15, 15,
+    15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+])
+STOCK_QTBL_Y = bytes([
+    1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 4,
+    3, 2, 2, 3, 4, 5, 4, 3, 3, 3, 4, 5, 7, 5, 4, 3,
+    3, 4, 5, 7, 7, 6, 5, 4, 5, 6, 7, 8, 6, 5, 5, 6,
+    8, 8, 7, 7, 7, 8, 9, 8, 8, 9, 10, 10, 10, 12, 12, 14,
+])
+STOCK_RETRY_Q01 = bytes([50, 33, 22, 14, 9, 6, 4, 2, 1, 1, 1, 1])
+STOCK_RETRY_Q02 = bytes([100, 66, 44, 30, 20, 13, 9, 6, 4, 3, 2, 1])
+STOCK_RETRY_Q03 = bytes([50, 33, 22, 14, 9, 6, 4, 2, 1, 1, 1, 1])
+STOCK_RETRY_Q04 = bytes([100, 66, 44, 30, 20, 13, 9, 6, 4, 3, 2, 1])
+STOCK_RETRY_Q05 = bytes([190, 170, 150, 130, 110, 80, 66, 30, 13, 6, 3, 1])
+STOCK_SDF_JPEG_BLOCK = (
+    STOCK_QTBL_C + STOCK_QTBL_Y + STOCK_RETRY_Q01 + STOCK_RETRY_Q02 + STOCK_RETRY_Q03 + STOCK_RETRY_Q04 + STOCK_RETRY_Q05
+)
+
+PATCHED_QTBL_C_Q98 = bytes(max(1, (v + 1) // 2) for v in STOCK_QTBL_C)
+PATCHED_QTBL_Y_Q98 = bytes(max(1, (v + 1) // 2) for v in STOCK_QTBL_Y)
+PATCHED_RETRY_Q02_Q98 = bytes([140, 110, 85, 66, 44, 30, 20, 13, 9, 6, 4, 2])
+PATCHED_RETRY_Q04_Q98 = bytes([140, 110, 85, 66, 44, 30, 20, 13, 9, 6, 4, 2])
+PATCHED_RETRY_Q05_Q98 = bytes([196, 184, 174, 164, 150, 130, 110, 80, 50, 25, 10, 2])
+PATCHED_SDF_JPEG_BLOCK = (
+    PATCHED_QTBL_C_Q98
+    + PATCHED_QTBL_Y_Q98
+    + STOCK_RETRY_Q01
+    + PATCHED_RETRY_Q02_Q98
+    + STOCK_RETRY_Q03
+    + PATCHED_RETRY_Q04_Q98
+    + PATCHED_RETRY_Q05_Q98
+)
+
+
+def run_jpeg_quality(cam, mode: str, jpeg_quality: Optional[str]) -> int:
+    """Boost/restore main still JPEG SDF Q-table & RetryQ ladder in volatile AV RAM."""
+    if not jpeg_quality:
+        return 0
+    eff_mode = (
+        "status"
+        if jpeg_quality == "status"
+        else ("restore" if jpeg_quality == "restore" and mode == "apply" else mode)
+    )
+    page = bytearray(read_aligned(cam, SDF_JPEG_PAGE_PA, PAGE_SIZE))
+    cur_blk = bytes(page[SDF_JPEG_PAGE_OFF : SDF_JPEG_PAGE_OFF + SDF_JPEG_BLOCK_SIZE])
+    masked = bytearray(page)
+    masked[SDF_JPEG_PAGE_OFF : SDF_JPEG_PAGE_OFF + SDF_JPEG_BLOCK_SIZE] = b"\x00" * SDF_JPEG_BLOCK_SIZE
+    actual_sha = hashlib.sha256(masked).hexdigest()
+    if actual_sha != SDF_JPEG_PAGE_MASKED_SHA256:
+        raise SystemExit(
+            f"ABORT: AV RAM SDF JPEG page @ PA {SDF_JPEG_PAGE_PA:#010x} masked SHA-256 mismatch!\n"
+            f"  expected: {SDF_JPEG_PAGE_MASKED_SHA256}\n"
+            f"  actual:   {actual_sha}\nNothing written."
+        )
+    use_std = read_u32(cam, SDF_USE_STD_QTBL_PA)
+    if use_std != 0:
+        raise SystemExit(
+            f"ABORT: BKID_SDF_USE_STD_QTBL @ PA {SDF_USE_STD_QTBL_PA:#010x} = {use_std} (expected 0). Nothing written."
+        )
+    if cur_blk == STOCK_SDF_JPEG_BLOCK:
+        state = "STOCK (Extra Fine ~Q95)"
+    elif cur_blk == PATCHED_SDF_JPEG_BLOCK:
+        state = "BOOSTED (Q98-99 Near-Lossless)"
+    else:
+        raise SystemExit(
+            f"ABORT: unexpected 188B SDF JPEG block @ PA {SDF_JPEG_AV_PA:#010x} "
+            f"(sha256={hashlib.sha256(cur_blk).hexdigest()[:16]}). Nothing written."
+        )
+    print(f"\nAV RAM SDF JPEG Q-Table @ PA {SDF_JPEG_AV_PA:#010x} (188B): state={state}", flush=True)
+    if eff_mode == "status":
+        return 0
+    want_blk = STOCK_SDF_JPEG_BLOCK if eff_mode == "restore" else PATCHED_SDF_JPEG_BLOCK
+    if eff_mode == "dry-run":
+        lbl = "STOCK" if want_blk == STOCK_SDF_JPEG_BLOCK else "BOOST (Q98-99)"
+        print(f"Dry run complete (jpeg-quality): would write {lbl} 188B to PA {SDF_JPEG_AV_PA:#010x}. Nothing written.", flush=True)
+        return 0
+    kv = SDF_JPEG_AV_PA - 0x80000000 + 0xC0000000
+    cam.writeMemory(SDF_JPEG_AV_PA, want_blk)
+    if read_aligned(cam, SDF_JPEG_AV_PA, SDF_JPEG_BLOCK_SIZE) != want_blk or read_aligned(cam, kv, SDF_JPEG_BLOCK_SIZE) != want_blk:
+        raise SystemExit("ERROR: AV RAM SDF JPEG Q-table readback mismatch!")
+    lbl = "STOCK" if want_blk == STOCK_SDF_JPEG_BLOCK else "BOOST (Q98-99 Near-Lossless)"
+    print(f"SUCCESS (jpeg-quality): wrote {lbl} (188B) @ PA {SDF_JPEG_AV_PA:#010x}.", flush=True)
+    return 0
+
+
+# Experimental Real-Time Hardware Zebra Stripes (VdfDisplayData in volatile AV RAM)
+VDF_DISPLAY_DATA_PA = 0x83B2B700
+VDF_VTABLE_VA = 0xC39AAD5C
+VDF_PANEL_ZEBRA_PA = 0x83B2C4F8  # 32B PanelZebra + 32B EvfZebra contiguous (64B)
+VDF_ZEBRA_ANCHOR_LEN = 96
+VDF_ZEBRA_ANCHOR_MASKED_SHA256 = "2ea9ab9198d1638007400cd2c3bef1cc745b864b76011a0e1bc52180ac6452d4"
+ZEBRA_IRE_MAP: Dict[str, int] = {"95": 0x5F, "100": 0x64, "100+": 0x68}
+
+
+def build_zebra_struct(ire_level: int, grey_level: int = 0x20) -> bytes:
+    """Build exact 32-byte Sony VdfDisplayData ZebraParam struct."""
+    upper = ire_level + 5
+    lower = ire_level - 5
+    return pack(
+        "<IIBBBB4HBBB9x",
+        1, 1, grey_level, upper, lower, 0,
+        0, 0, 0, 0,
+        grey_level, upper, lower,
+    )
+
+
+def run_zebra(cam, mode: str, zebra: Optional[str]) -> int:
+    """Enable/disable experimental hardware Zebra Stripes in volatile AV RAM."""
+    if not zebra:
+        return 0
+    eff_mode = "status" if zebra == "status" else mode
+    vtable = read_u32(cam, VDF_DISPLAY_DATA_PA)
+    if vtable != VDF_VTABLE_VA:
+        raise SystemExit(
+            f"ABORT: VdfDisplayData vtable @ PA {VDF_DISPLAY_DATA_PA:#010x} = {vtable:#010x} "
+            f"(expected {VDF_VTABLE_VA:#010x}). Nothing written."
+        )
+    anchor = bytearray(read_aligned(cam, VDF_PANEL_ZEBRA_PA, VDF_ZEBRA_ANCHOR_LEN))
+    masked = bytearray(anchor)
+    masked[0:64] = b"\x00" * 64
+    actual_sha = hashlib.sha256(masked).hexdigest()
+    if actual_sha != VDF_ZEBRA_ANCHOR_MASKED_SHA256:
+        raise SystemExit(
+            f"ABORT: VdfDisplayData Zebra anchor @ PA {VDF_PANEL_ZEBRA_PA:#010x} masked SHA-256 mismatch!\n"
+            f"  expected: {VDF_ZEBRA_ANCHOR_MASKED_SHA256}\n"
+            f"  actual:   {actual_sha}\nNothing written."
+        )
+    p_en, p_out, p_grey, p_hi, p_lo = unpack_from("<IIBBB", anchor, 0)
+    e_en, e_out, e_grey, e_hi, e_lo = unpack_from("<IIBBB", anchor, 32)
+    print(
+        f"\nAV RAM Hardware Zebra @ PA {VDF_PANEL_ZEBRA_PA:#010x} (Panel+EVF 64B): "
+        f"Panel={'ON' if p_en else 'OFF'}(lo={p_lo},hi={p_hi}) EVF={'ON' if e_en else 'OFF'}(lo={e_lo},hi={e_hi})",
+        flush=True,
+    )
+    if eff_mode == "status":
+        return 0
+    if eff_mode == "restore" or zebra == "off":
+        payload = b"\x00" * 64
+        lbl = "OFF"
+    else:
+        entry = build_zebra_struct(ZEBRA_IRE_MAP[zebra])
+        payload = entry + entry
+        lbl = f"{zebra}% IRE"
+    if eff_mode == "dry-run":
+        print(f"Dry run complete (zebra): would write {lbl} (64B) to PA {VDF_PANEL_ZEBRA_PA:#010x}. Nothing written.", flush=True)
+        return 0
+    kv = VDF_PANEL_ZEBRA_PA - 0x80000000 + 0xC0000000
+    cam.writeMemory(VDF_PANEL_ZEBRA_PA, payload)
+    if read_aligned(cam, VDF_PANEL_ZEBRA_PA, 64) != payload or read_aligned(cam, kv, 64) != payload:
+        raise SystemExit("ERROR: AV RAM Hardware Zebra readback mismatch!")
+    print(
+        f"SUCCESS (zebra): wrote {lbl} to PanelZebra & EvfZebra @ PA {VDF_PANEL_ZEBRA_PA:#010x} "
+        f"(experimental; USB-exit display re-init may clear on some states).",
+        flush=True,
+    )
+    return 0
+
+
 def verify_and_run(
     cam,
     mode: str,
@@ -1186,6 +1355,8 @@ def verify_and_run(
     high_iso_nr: Optional[str] = None,
     bracket: Optional[str] = None,
     bracket_order: Optional[str] = None,
+    jpeg_quality: Optional[str] = None,
+    zebra: Optional[str] = None,
 ) -> int:
     rc1 = run_feature_patches(cam, mode, pgd_phys, selected_features)
     rc2 = run_color_pipeline(cam, mode, color_action, color_slot)
@@ -1193,8 +1364,10 @@ def verify_and_run(
     rc4 = run_date_stamp(cam, mode, date_stamp)
     rc5 = run_picture_profile(cam, mode, pp_arg)
     rc6 = run_bk2_settings(cam, mode, aspect, high_iso_nr, bracket, bracket_order)
+    rc7 = run_jpeg_quality(cam, mode, jpeg_quality)
+    rc8 = run_zebra(cam, mode, zebra)
     print_av_cam_summary(cam)
-    return rc1 or rc2 or rc3 or rc4 or rc5 or rc6
+    return rc1 or rc2 or rc3 or rc4 or rc5 or rc6 or rc7 or rc8
 
 
 def open_live_camera(driver_name: str):
@@ -1272,6 +1445,16 @@ def main() -> int:
         choices=("0mp", "m0p", "status"),
         help="Set AE bracket order via live BK2 RAM (0mp = 0/-/+, m0p = -/0/+).",
     )
+    parser.add_argument(
+        "--jpeg-quality",
+        choices=("boost", "restore", "status"),
+        help="Boost main still JPEG SDF Q-table & RetryQ ladder to Q98-99 near-lossless in volatile AV RAM.",
+    )
+    parser.add_argument(
+        "--zebra",
+        choices=("95", "100", "100+", "off", "status"),
+        help="Experimental: enable/disable real-time Hardware Zebra Stripes (95/100/100+ IRE) in volatile AV RAM.",
+    )
     parser.add_argument("--pmca-dir", help="Path to Sony-PMCA-RE repository (or set PMCA_DIR env var).")
     parser.add_argument("--driver", default="libusb", choices=("libusb", "auto", "native"), help="PMCA USB driver (default: libusb).")
     parser.add_argument("--pgd", type=lambda x: int(x, 0), default=DEFAULT_PGD_PHYS, help="im.elf PGD physical address (default: 0x82be2000).")
@@ -1292,7 +1475,10 @@ def main() -> int:
 
     # If user explicitly runs `--restore --color-slot ...` without `--color`, don't touch color unless `--color` is given
     color_action = args.color
-    has_any = any((selected_features, color_action, args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr, args.bracket, args.bracket_order))
+    has_any = any((
+        selected_features, color_action, args.rename_fl, args.date_stamp, args.pp,
+        args.aspect, args.high_iso_nr, args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
+    ))
     if not has_any:
         raise SystemExit("ERROR: nothing selected.")
 
@@ -1301,7 +1487,8 @@ def main() -> int:
             raise SystemExit("ERROR: --offline only supports --status and --dry-run.")
         return verify_and_run(
             OfflineCam(args.offline), mode, args.pgd, selected_features, color_action, args.color_slot,
-            args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr, args.bracket, args.bracket_order,
+            args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
+            args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
         )
 
     find_pmca(args.pmca_dir)
@@ -1356,7 +1543,8 @@ def main() -> int:
         try:
             rc = verify_and_run(
                 SonySenserCamera(device), mode, args.pgd, selected_features, color_action, args.color_slot,
-                args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr, args.bracket, args.bracket_order,
+                args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
+                args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
             )
         finally:
             auth.stop()
