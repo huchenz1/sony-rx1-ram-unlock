@@ -54,7 +54,10 @@
 | **`--date-stamp ymd \| mdy \| dmy \| off`** | **真机已验证** | 隐藏 **复古日期打印**（`YYYY/MM/DD`、`MM/DD/YYYY`、`DD/MM/YYYY`） | `BK2`（`0x010701BC` / `0x01070040`）+ AV RAM `0x406E`/`0x406F`（`PA 0x83A02A14`）双写同步；机内无菜单开关，关闭请用 `--date-stamp off`。 |
 | **`--pp cine-depth \| film-portrait \| R,G,B,C,M,Y,Sat,Hue`** | *离线已验证* | 隐藏 **专业 Picture Profile 6 轴色彩深度** + 饱和度/色相（`-7..+7`） | 100% 易失 AV RAM（`PA 0x83A026F0`, 8B，锚定 `av-cam.bin` 四虚表）直驱 BIONZ 3D-LUT。 |
 | **`--zebra 70..100+ \| off`** | **真机已验证** | 实时 **硬件斑马纹**（CXD4132 `0xF5045120` bit 20 硅片硬件） | 同步写入 `BK2 0x010701B8` (`ZEBRA`)、`0x010701B9` (`ZEBRA_LEVEL`, `0..7` = `70..100+`)、`0x01070354` (`ZEBRA_OUT_DISP`) + AV RAM `OtherFunctionOn[5]` / `PanelZebra` / `VPH_ZEBRA`。真机 LCD 已成功点亮实时斜向硬件斑马纹（`100+` IRE），随时可通过 `--zebra off` 关闭。 |
-| **`--awb white \| balanced \| stock`** 与 **`--awb-tint m1 \| m2 \| m3 \| stock`** | **真机已验证** | **现代索尼自动白平衡 + 底层去绿零点校准**（`white` = 白色优先 2430–7900 K 100% 拉白；`balanced` = 87.5% 拉白；`--awb-tint m2` = `+7.2%` R/B 相对 G 线性去绿，消除初代 BIONZ 底层绿偏） | 易失 AV RAM（`0x00030001`/`0x00030008` `+0x3ee..+0x3ff` + `0x00030000` `+0x1ef/+0x1fb`、`+0x330..+0x337`，完全不碰每机独立出厂标定 `0x00030002`），对取景、JPEG 直出与 ARW 原片白平衡同时生效；支持 `rx1_persist.py` 路线 A 永久固化。 |
+| **`--awb white \| balanced \| ambience \| stock`** 与 **`--awb-tint m1 \| m2 \| m3 \| stock`** | **真机已验证** | **现代索尼自动白平衡 + 底层去绿零点校准**（`white` 白色优先 / `balanced` 均衡 / `ambience` 氛围优先保留 40% 暖光+100% 去绿；`--awb-tint m2` = `+7.2%` 线性去绿） | 易失 AV RAM（`0x00030001`/`0x00030008` `+0x3ee..+0x3ff` + `0x00030000` `+0x1ef/+0x1fb`、`+0x330..+0x337`，不动单机标定 `0x00030002`），对取景、JPEG 与 ARW 同时生效；支持 Route A 永久固化。 |
+| **`--nr-grain film \| subtle \| stock`** | **真机已验证** | **亮度/色度降噪分离（有机胶片颗粒）**（`film` = 0% 亮度油画涂抹 + 100% 硬件色度降噪，高感呈细腻黑白胶片颗粒、零红绿彩噪） | 易失 AV RAM（`0x0003001b`、`0x00030010 + 0x0C`、`0x00030013`），仅作用于 JPEG（绝不影响 ARW）；支持 Route A 永久固化。 |
+| **`--sharpness-pro clean \| soft \| stock`** | **真机已验证** | **精细锐化去白边 & 高感 Coring**（`clean` 亮/暗边过冲限幅降约 42% + 11 档高 ISO Coring；`soft` 降约 58%） | 易失 AV RAM（`0x0003000e` 过冲限幅曲线 + `0x00030111` 11 档 ISO Coring），仅作用于 JPEG；支持 Route A 永久固化。 |
+| **`--lut3d rolloff \| modern \| stock`** | **真机已验证** | **硬件 `5×9×9` YCbCr 3D-LUT**（`rolloff` = S-Cinetone 逐像素高光色度滚落；`modern` = 高光滚落 + A7 IV 红润肤色 + 胶片天空/绿叶） | 易失 AV RAM（`0x00030004` `PA 0x83A0799C` 1280B + 脏标志 `PA 0x83AE6A98 = 1` 实时重建），对实时取景与直出 JPEG 生效；支持 Route A 永久固化。 |
 | **`--rec-limit off \| stock`** | **真机已验证** | **解除 29 分 50 秒单段录像限制**（`00:29:50` → `13:01:00`） | 动态 `BK2` 内存（`0x003c0373/74/75`, `attr=0x00`，与 OpenMemories-Tweak 键位一致）；支持 `rx1_persist.py` 路线 A 永久固化。 |
 | **`--video-bitrate boost \| high \| restore`** | **真机已验证** | **H.264 视频码率解锁**（`boost`：AVCHD PS 36M / FX 32M / MP4 20M；`high`：PS 42M / FX 38M / MP4 26M） | 100% 纯数据易失 AV RAM（`AVCHD PQ` `PA 0x838F3A2C`、`MP4 PQ` `PA 0x838F3B28`、`MP4 FR` `PA 0x838F3D68`），同步匹配 HRD NAL/CPB 缓冲区参数。 |
 
@@ -105,9 +108,10 @@ sudo python3 rx1_ram_unlock.py --pmca-dir ./Sony-PMCA-RE --restore --feature all
 # 永久固化 α7 V 拟合 FL / FL2 / FL3 (v2) 胶片色彩：
 sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --driver auto --backup-colors-only --apply
 
-# 永久固化现代索尼 AWB + 底层 M2 去绿校准 + 13 小时无录像限制（完整保留 FL/FL2/FL3 色彩，并先自动备份原配置）：
+# 永久固化现代索尼 AWB 氛围优先 + M2 去绿 + 13 小时无录像限制 + 胶片颗粒/去白边锐化/3D-LUT（完整保留 FL/FL2/FL3 色彩，写入前自动备份原表）：
 sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --driver auto \
-  --awb balanced --awb-tint m2 --rec-limit off --apply --backup-dir ./backup_orig
+  --awb ambience --awb-tint m2 --rec-limit off --nr-grain film --sharpness-pro clean --lut3d modern \
+  --apply --backup-dir ./backup_orig
 
 # 随时一键还原原厂色彩或原厂 AWB/录像限制：
 sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --driver auto --backup-colors-only --restore

@@ -50,10 +50,12 @@ Usage examples:
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import os
 import sys
 import time
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from struct import pack, unpack_from
@@ -118,6 +120,12 @@ AWB_PRESETS: Dict[str, Tuple[bytes, bytes, int, str]] = {
         0x7E,
         "Balanced Modern Sony (87.5% indoor pull-in, 2680K-6500K neutral deadband, >60% less green cast, 7900K cool floor)",
     ),
+    "ambience": (
+        bytes.fromhex("01983300385400317e"),
+        bytes.fromhex("0198c000385400317e"),
+        0x7E,
+        "Ambience Priority (A7 III / A7C II style: keeps ~40% cozy warmth below 3400K + 100% green-cast removal)",
+    ),
 }
 
 # Video H.264 / AVCHD / MP4 bitrate tables in volatile AV RAM (SetInitializeMovieParam @ 0xC349B228)
@@ -165,6 +173,112 @@ VIDEO_BITRATE_PRESETS: Dict[str, Dict[str, object]] = {
         "mp4_hrd": (5, 3, 0x3566, 0x39386),
     },
 }
+
+# Post-color ISP: Luma/Chroma NR Separation (0x0003001b still, 0x00030010 gate, 0x00030013 LV/movie)
+NR_001B_PA = 0x83A0D0A4  # 256B, +0xCE..+0xE5 (3x 8B ISO bands: High/Mid/Low)
+NR_0010_PA = 0x83A0C6A4  # 256B, +0x0C (Still cap_mode force ghnr/glnr gate)
+NR_0013_PA = 0x83A0C9A4  # 256B, +0x06..+0x0B (LV/Movie [nr,gnr,ghnr,glnr,cnr,sk])
+NR_001B_MSHA = "95a65cdcfbe6b750d6031642a0ffec33c7ebee18d5c557e65b416d3dcc11c341"
+NR_0010_MSHA = "374edbe58c1751dd20a5c5823dae59315453d9a7882df1b478e0acad3e7f89e5"
+NR_0013_MSHA = "75cbf79914b744c8ae476e3762b84899dedbc7e154cab05934ec102c7f37f6cf"
+NR_GRAIN_PRESETS: Dict[str, Tuple[bytes, int, bytes, str]] = {
+    "stock": (
+        bytes([1, 1, 1, 1, 1, 0, 2, 1,  1, 1, 0, 0, 1, 0, 2, 1,  1, 1, 0, 0, 1, 0, 3, 1]),
+        1,
+        bytes([1, 1, 1, 1, 1, 0]),
+        "Factory RX1 NR (full Luma + Chroma NR)",
+    ),
+    "subtle": (
+        bytes([1, 1, 0, 0, 1, 0, 2, 1,  1, 1, 0, 0, 1, 0, 2, 1,  1, 1, 0, 0, 1, 0, 3, 1]),
+        0,
+        bytes([1, 1, 0, 0, 1, 0]),
+        "Subtle Grain (disables heavy high-ISO ghnr/glnr smearing, keeps light gnr + 100% Chroma NR)",
+    ),
+    "film": (
+        bytes([1, 0, 0, 0, 1, 0, 2, 1,  1, 0, 0, 0, 1, 0, 2, 1,  1, 0, 0, 0, 1, 0, 3, 1]),
+        0,
+        bytes([1, 0, 0, 0, 1, 0]),
+        "Organic Film Grain (0% Luma NR smearing + 100% hardware Chroma NR — clean monochrome grain, zero color blotches)",
+    ),
+}
+
+# Post-color ISP: Anti-Halo Aperture Overshoot & ISO Coring (0x0003000e clippers + 0x00030111 11-point ISO coring)
+SHARP_000E_PA = 0x83A0C4A4  # 256B (+0x84/+0xB0/+0xDC 11x u16 clip curves + +0xF8..+0xFB 4B)
+SHARP_0111_PA = 0x83A11FA4  # 256B (+0x16..+0x2B vcoring_p0, +0x64..+0x79 hcoring_p0)
+SHARP_000E_MSHA = "f9cdb84cb1aedef7a8cf336d92e9da88cdee8170fb41d0728dbee015ec87a7d0"
+SHARP_0111_MSHA = "c9d7ce3f3eccbbc01b3a58c5d6e38afa04b7f15a035ed3cc4d5342f213711f73"
+SHARP_PRO_PRESETS: Dict[str, Tuple[Tuple[int, int, int], bytes, Tuple[int, ...], str]] = {
+    "stock": (
+        (64, 96, 128),
+        bytes([0x40, 0x60, 0x80, 0xC0]),
+        (4, 4, 4, 4, 4, 5, 8, 8, 10, 8, 8),
+        "Factory RX1 Aperture (64/96/128 overshoot clips, stock ISO coring)",
+    ),
+    "clean": (
+        (36, 56, 76),
+        bytes([0x28, 0x3C, 0x50, 0x70]),
+        (5, 5, 5, 5, 6, 8, 12, 14, 16, 16, 16),
+        "Modern Zero-Halo Detail (~42% lower white-halo overshoot + cleaner high-ISO coring)",
+    ),
+    "soft": (
+        (24, 40, 56),
+        bytes([0x1C, 0x2C, 0x3C, 0x54]),
+        (6, 6, 6, 7, 8, 10, 14, 16, 20, 20, 20),
+        "Leica/Film Organic Micro-Contrast (~58% lower overshoot, ultra-gentle edges)",
+    ),
+}
+
+# Post-color ISP: Hardware 5x9x9 YCbCr 3D-LUT (0x00030004 @ PA 0x83A0799C, 1280B; dirty flag @ PA 0x83AE6A98)
+# Stores only compact zlib-compressed XOR diffs against stock (zero Sony proprietary bytes), 100% bit-exact reversible.
+LUT3D_PA = 0x83A0799C
+LUT3D_DIRTY_PA = 0x83AE6A98  # VA 0xC3AE6A7C + 0x1C; write 0x01 to force immediate Create3DLUT rebuild
+LUT3D_SIZE = 1280
+LUT3D_STOCK_SHA256 = "df84f482bd2f0bd26f1f7fa3fb5e96556020ff340eecddc4a41ae010ca04ddcf"
+LUT3D_PRESETS: Dict[str, Tuple[str, Optional[str], str]] = {
+    "stock": (
+        LUT3D_STOCK_SHA256,
+        None,
+        "Factory RX1 5x9x9 YCbCr 3D-LUT",
+    ),
+    "rolloff": (
+        "f68fa9a0e9b47c6842fb39a558f567ecc9c35314d212dacb12920672987814aa",
+        "eNrt0bsOgjAYBeCjoIHSNpiU0HBHTQggcXBxMb7/szga42pLwZiYuDg4yDed3v6hB5hMfm81kMzgcA3+6dXdoKDcIZ4CIZMs11qj3ha9codAEwlANPY6R60dSlUQgZ9KKRdII+Fzxe2q4/mk/WMpzNWffJVD4OOONwb7LTyPXPhcfyn3stA28/K2CAhul3xrghAwQZXSB112UwrS327K0AFdAvXap2CSYF/lFuYRP2y6eAYr9r4v5QGs0iMr",
+        "S-Cinetone Highlight Chroma Roll-off (smooth Y=192/256 highlight desaturation, untouched midtones/neutral)",
+    ),
+    "modern": (
+        "a13e4122972ac36ac213fc9f3bc39e8c40717503e7bee0e08a86ae3e78e3681e",
+        "eNrtk8sKwjAQRa9plTZNQ4UUQ33UqlB84cKNG/H/v8WlSDcqJo21UlCogrjwrE5mkruYIcA3uJTSeNY61wk8l8/Js9YJf15hFUJKvVeqUjOwWTewfUP6Bg7XwF+9ywwMjDvUU0DI3iDWzA3TyTAnWSDUiB5ANf5jjjo7jCkRYdCXUjbRj0TAFe4y3ey2GvzMT7m8GUjqBrZ9Vw/5IG/Ci4pnhGR2UbErLWQuAq5Hyr1BxzZ58XwYUhz38cSIEDCilpKLXvYsETS/PUs6DlgLmI4CBl9SrNLYAon4erzsNmB1vc+XcgVIWDMq",
+        "Modern Sony 3D-LUT (S-Cinetone highlight roll-off + A7 IV rosy skin tones + deeper filmic skies & organic foliage)",
+    ),
+}
+
+
+def lut3d_transform(cur: bytes, target_key: str) -> Tuple[str, bytes]:
+    """Identify current 3D-LUT state by SHA-256 and build exact 1280B target via reversible XOR diff."""
+    if len(cur) != LUT3D_SIZE:
+        raise SystemExit(f"ABORT: 3D-LUT size {len(cur)} != {LUT3D_SIZE}.")
+    cur_sha = hashlib.sha256(cur).hexdigest()
+    cur_key = next((k for k, (sha, _, _) in LUT3D_PRESETS.items() if sha == cur_sha), None)
+    if cur_key is None:
+        raise SystemExit(f"ABORT: 0x00030004 3D-LUT SHA-256 {cur_sha[:16]}... does not match any known preset! Nothing written.")
+    # Reconstruct bit-exact stock first
+    cur_xor_b64 = LUT3D_PRESETS[cur_key][1]
+    if cur_xor_b64 is None:
+        stock = cur
+    else:
+        dx = zlib.decompress(base64.b64decode(cur_xor_b64))
+        stock = bytes(a ^ b for a, b in zip(cur, dx))
+    if hashlib.sha256(stock).hexdigest() != LUT3D_STOCK_SHA256:
+        raise SystemExit("ABORT: internal 3D-LUT stock reconstruction mismatch!")
+    want_sha, want_xor_b64, _ = LUT3D_PRESETS[target_key]
+    if want_xor_b64 is None:
+        out = stock
+    else:
+        dx = zlib.decompress(base64.b64decode(want_xor_b64))
+        out = bytes(a ^ b for a, b in zip(stock, dx))
+    if hashlib.sha256(out).hexdigest() != want_sha:
+        raise SystemExit("ABORT: internal 3D-LUT target SHA-256 mismatch!")
+    return cur_key, out
 
 # Live Simplified Chinese UI string resource (string_simplifiedchinese.uxc mapped in im.elf)
 UXC_ZH_VA = 0x44498000
@@ -1714,6 +1828,147 @@ def run_video_bitrate(cam, mode: str, video_bitrate: Optional[str]) -> int:
     return 0
 
 
+def run_nr_grain(cam, mode: str, nr_grain: Optional[str]) -> int:
+    """Separate Luma NR from Chroma NR in volatile AV RAM (0x0003001b, 0x00030010, 0x00030013)."""
+    if not nr_grain:
+        return 0
+    eff_mode = "status" if nr_grain == "status" else mode
+    target_key = "stock" if (eff_mode == "restore" or nr_grain == "stock") else nr_grain
+
+    b1b = bytearray(read_aligned(cam, NR_001B_PA, 256))
+    b10 = bytearray(read_aligned(cam, NR_0010_PA, 256))
+    b13 = bytearray(read_aligned(cam, NR_0013_PA, 256))
+
+    m1b = bytearray(b1b); m1b[0xCE:0xE6] = b"\x00" * 24
+    m10 = bytearray(b10); m10[0x0C] = 0
+    m13 = bytearray(b13); m13[0x06:0x0C] = b"\x00" * 6
+    if (
+        hashlib.sha256(m1b).hexdigest() != NR_001B_MSHA
+        or hashlib.sha256(m10).hexdigest() != NR_0010_MSHA
+        or hashlib.sha256(m13).hexdigest() != NR_0013_MSHA
+    ):
+        raise SystemExit("ABORT: AV RAM NR table (0x0003001b/10/13) masked SHA-256 mismatch! Nothing written.")
+
+    cur_1b, cur_10, cur_13 = bytes(b1b[0xCE:0xE6]), b10[0x0C], bytes(b13[0x06:0x0C])
+    cur_name = next((k for k, (p1b, p10, p13, _) in NR_GRAIN_PRESETS.items() if cur_1b == p1b and cur_10 == p10 and cur_13 == p13), "custom")
+    print(
+        f"\nLuma/Chroma NR Split (0x0003001b/10/13): current={cur_name} | "
+        f"still_hi={list(cur_1b[:6])} gate={cur_10} lv={list(cur_13)}",
+        flush=True,
+    )
+    if eff_mode == "status":
+        return 0
+    w1b, w10, w13, wdesc = NR_GRAIN_PRESETS[target_key]
+    if eff_mode == "dry-run":
+        print(f"Dry run complete (nr-grain): would apply '{target_key}' — {wdesc}. Nothing written.", flush=True)
+        return 0
+
+    b1b[0xCE:0xE6] = w1b
+    b10[0x0C] = w10
+    b13[0x06:0x0C] = w13
+    for label, pa, buf, start, length in (
+        ("0x0003001b", NR_001B_PA, b1b, 0xCC, 28),
+        ("0x00030010", NR_0010_PA, b10, 0x0C, 4),
+        ("0x00030013", NR_0013_PA, b13, 0x04, 8),
+    ):
+        chunk = bytes(buf[start : start + length])
+        kv = pa - 0x80000000 + 0xC0000000
+        cam.writeMemory(pa + start, chunk)
+        if read_aligned(cam, pa + start, length) != chunk or read_aligned(cam, kv + start, length) != chunk:
+            raise SystemExit(f"ERROR: NR readback mismatch in {label}!")
+    print(f"SUCCESS (nr-grain): applied '{target_key}' — {wdesc}.", flush=True)
+    return 0
+
+
+def run_sharpness_pro(cam, mode: str, sharp: Optional[str]) -> int:
+    """Tune Aperture white-halo overshoot clips (0x0003000e) & 11-point ISO coring (0x00030111)."""
+    if not sharp:
+        return 0
+    eff_mode = "status" if sharp == "status" else mode
+    target_key = "stock" if (eff_mode == "restore" or sharp == "stock") else sharp
+
+    b0e = bytearray(read_aligned(cam, SHARP_000E_PA, 256))
+    b11 = bytearray(read_aligned(cam, SHARP_0111_PA, 256))
+
+    m0e = bytearray(b0e)
+    for s, ln in ((0x84, 22), (0xB0, 22), (0xDC, 22), (0xF8, 4)):
+        m0e[s : s + ln] = b"\x00" * ln
+    m11 = bytearray(b11)
+    m11[0x16:0x2C] = b"\x00" * 22
+    m11[0x64:0x7A] = b"\x00" * 22
+    if hashlib.sha256(m0e).hexdigest() != SHARP_000E_MSHA or hashlib.sha256(m11).hexdigest() != SHARP_0111_MSHA:
+        raise SystemExit("ABORT: AV RAM Aperture table (0x0003000e/0111) masked SHA-256 mismatch! Nothing written.")
+
+    cur_clips = (unpack_from("<H", b0e, 0x84)[0], unpack_from("<H", b0e, 0xB0)[0], unpack_from("<H", b0e, 0xDC)[0])
+    cur_f8 = bytes(b0e[0xF8:0xFC])
+    cur_cor = unpack_from("<11H", b11, 0x16)
+    cur_name = next((k for k, (cl, f8, cor, _) in SHARP_PRO_PRESETS.items() if cur_clips == cl and cur_f8 == f8 and cur_cor == cor), "custom")
+    print(
+        f"\nAperture Anti-Halo & Coring (0x0003000e/0111): current={cur_name} | "
+        f"clips={cur_clips} f8={cur_f8.hex()} coring={list(cur_cor)}",
+        flush=True,
+    )
+    if eff_mode == "status":
+        return 0
+    wcl, wf8, wcor, wdesc = SHARP_PRO_PRESETS[target_key]
+    if eff_mode == "dry-run":
+        print(f"Dry run complete (sharpness-pro): would apply '{target_key}' — {wdesc}. Nothing written.", flush=True)
+        return 0
+
+    for off, val in ((0x84, wcl[0]), (0xB0, wcl[1]), (0xDC, wcl[2])):
+        b0e[off : off + 22] = pack("<11H", *([val] * 11))
+    b0e[0xF8:0xFC] = wf8
+    cor_bytes = pack("<11H", *wcor)
+    b11[0x16:0x2C] = cor_bytes
+    b11[0x64:0x7A] = cor_bytes
+
+    for label, pa, buf, start, length in (
+        ("0x0003000e", SHARP_000E_PA, b0e, 0x84, 0x78),
+        ("0x00030111(v)", SHARP_0111_PA, b11, 0x14, 24),
+        ("0x00030111(h)", SHARP_0111_PA, b11, 0x64, 24),
+    ):
+        chunk = bytes(buf[start : start + length])
+        kv = pa - 0x80000000 + 0xC0000000
+        cam.writeMemory(pa + start, chunk)
+        if read_aligned(cam, pa + start, length) != chunk or read_aligned(cam, kv + start, length) != chunk:
+            raise SystemExit(f"ERROR: Sharpness readback mismatch in {label}!")
+    print(f"SUCCESS (sharpness-pro): applied '{target_key}' — {wdesc}.", flush=True)
+    return 0
+
+
+def run_lut3d(cam, mode: str, lut3d: Optional[str]) -> int:
+    """Apply or restore CXD4132 hardware 5x9x9 YCbCr 3D-LUT (0x00030004 @ PA 0x83A0799C) & poke dirty flag."""
+    if not lut3d:
+        return 0
+    eff_mode = "status" if lut3d == "status" else mode
+    target_key = "stock" if (eff_mode == "restore" or lut3d == "stock") else lut3d
+
+    cur = read_aligned(cam, LUT3D_PA, LUT3D_SIZE)
+    cur_key, want = lut3d_transform(cur, "stock" if eff_mode == "status" else target_key)
+    print(f"\nHardware 5x9x9 3D-LUT (0x00030004 @ PA {LUT3D_PA:#010x}): current={cur_key}", flush=True)
+    if eff_mode == "status":
+        return 0
+    wdesc = LUT3D_PRESETS[target_key][2]
+    if eff_mode == "dry-run":
+        print(f"Dry run complete (lut3d): would apply '{target_key}' — {wdesc}. Nothing written.", flush=True)
+        return 0
+
+    kv = LUT3D_PA - 0x80000000 + 0xC0000000
+    cam.writeMemory(LUT3D_PA, want)
+    if read_aligned(cam, LUT3D_PA, LUT3D_SIZE) != want or read_aligned(cam, kv, LUT3D_SIZE) != want:
+        raise SystemExit("ERROR: 3D-LUT 0x00030004 readback mismatch!")
+    # Poke 0xC3AE6A7C+0x1C (PA 0x83AE6A98) = 1 so Create3DLUT rebuilds immediately on next LV/Still frame
+    dirty_w = bytearray(read_aligned(cam, LUT3D_DIRTY_PA, 4))
+    dirty_w[0] = 1
+    cam.writeMemory(LUT3D_DIRTY_PA, bytes(dirty_w))
+    print(
+        f"SUCCESS (lut3d): applied '{target_key}' — {wdesc}.\n"
+        f"  Triggered Create3DLUT dirty flag @ PA {LUT3D_DIRTY_PA:#010x} (active immediately in Live View & Still JPEG)!",
+        flush=True,
+    )
+    return 0
+
+
 def verify_and_run(
     cam,
     mode: str,
@@ -1734,6 +1989,9 @@ def verify_and_run(
     awb_tint: Optional[str] = None,
     rec_limit: Optional[str] = None,
     video_bitrate: Optional[str] = None,
+    nr_grain: Optional[str] = None,
+    sharpness_pro: Optional[str] = None,
+    lut3d: Optional[str] = None,
 ) -> int:
     rc1 = run_feature_patches(cam, mode, pgd_phys, selected_features)
     rc2 = run_color_pipeline(cam, mode, color_action, color_slot)
@@ -1746,8 +2004,11 @@ def verify_and_run(
     rc9 = run_awb(cam, mode, awb, awb_tint)
     rc10 = run_rec_limit(cam, mode, rec_limit)
     rc11 = run_video_bitrate(cam, mode, video_bitrate)
+    rc12 = run_nr_grain(cam, mode, nr_grain)
+    rc13 = run_sharpness_pro(cam, mode, sharpness_pro)
+    rc14 = run_lut3d(cam, mode, lut3d)
     print_av_cam_summary(cam)
-    return rc1 or rc2 or rc3 or rc4 or rc5 or rc6 or rc7 or rc8 or rc9 or rc10 or rc11
+    return rc1 or rc2 or rc3 or rc4 or rc5 or rc6 or rc7 or rc8 or rc9 or rc10 or rc11 or rc12 or rc13 or rc14
 
 
 def open_live_camera(driver_name: str):
@@ -1837,8 +2098,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--awb",
-        choices=("white", "balanced", "stock", "status"),
-        help="Tune Auto White Balance pull-in & green-cast suppression (white=White Priority, balanced=Modern Sony, stock) in volatile AV RAM.",
+        choices=("white", "balanced", "ambience", "stock", "status"),
+        help="Tune Auto White Balance pull-in & green-cast suppression (white, balanced, ambience=Ambience Priority, stock) in volatile AV RAM.",
     )
     parser.add_argument(
         "--awb-tint",
@@ -1854,6 +2115,21 @@ def main() -> int:
         "--video-bitrate",
         choices=("boost", "high", "restore", "status"),
         help="Boost H.264 AVCHD/MP4 video bitrate in volatile AV RAM (boost=36M PS/32M FX/20M MP4, high=42M PS/38M FX/26M MP4).",
+    )
+    parser.add_argument(
+        "--nr-grain",
+        choices=("film", "subtle", "stock", "status"),
+        help="Separate Luma NR from Chroma NR in AV RAM (film=0%% Luma smearing + 100%% Chroma NR, subtle, stock).",
+    )
+    parser.add_argument(
+        "--sharpness-pro",
+        choices=("clean", "soft", "stock", "status"),
+        help="Reduce digital white-halo overshoot & tune 11-point ISO coring in AV RAM (clean, soft, stock).",
+    )
+    parser.add_argument(
+        "--lut3d",
+        choices=("rolloff", "modern", "stock", "status"),
+        help="Apply hardware 5x9x9 YCbCr 3D-LUT in AV RAM (rolloff=S-Cinetone highlight roll-off, modern=roll-off+A7 IV skin+filmic sky/foliage, stock).",
     )
     parser.add_argument("--pmca-dir", help="Path to Sony-PMCA-RE repository (or set PMCA_DIR env var).")
     parser.add_argument("--driver", default="libusb", choices=("libusb", "auto", "native"), help="PMCA USB driver (default: libusb).")
@@ -1878,7 +2154,7 @@ def main() -> int:
     has_any = any((
         selected_features, color_action, args.rename_fl, args.date_stamp, args.pp,
         args.aspect, args.high_iso_nr, args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
-        args.awb, args.awb_tint, args.rec_limit, args.video_bitrate,
+        args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
     ))
     if not has_any:
         raise SystemExit("ERROR: nothing selected.")
@@ -1890,7 +2166,7 @@ def main() -> int:
             OfflineCam(args.offline), mode, args.pgd, selected_features, color_action, args.color_slot,
             args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
             args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
-            args.awb, args.awb_tint, args.rec_limit, args.video_bitrate,
+            args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
         )
 
     find_pmca(args.pmca_dir)
@@ -1947,7 +2223,7 @@ def main() -> int:
                 SonySenserCamera(device), mode, args.pgd, selected_features, color_action, args.color_slot,
                 args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
                 args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
-                args.awb, args.awb_tint, args.rec_limit, args.video_bitrate,
+                args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
             )
         finally:
             auth.stop()

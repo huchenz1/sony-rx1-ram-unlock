@@ -54,7 +54,10 @@ On Simplified Chinese UI (`string_simplifiedchinese.uxc`), dynamically resolves 
 | **`--date-stamp ymd \| mdy \| dmy \| off`** | **Hardware-verified** | Hidden **Retro Date Stamp** (`YYYY/MM/DD`, `MM/DD/YYYY`, `DD/MM/YYYY`) | Dual-synced `BK2` (`0x010701BC` / `0x01070040`) + AV RAM `0x406E`/`0x406F` (`PA 0x83A02A14`). No in-camera menu switch exists — disable via `--date-stamp off`. |
 | **`--pp cine-depth \| film-portrait \| R,G,B,C,M,Y,Sat,Hue`** | *Offline-verified* | Hidden **Sony Picture Profile 6-axis Color Depth** + Hue/Sat (`-7..+7`) | 100% volatile AV RAM (`PA 0x83A026F0`, 8B, anchored on `av-cam.bin` C++ vtable quad) feeding BIONZ's live 3D-LUT engine. |
 | **`--zebra 70..100+ \| off`** | **Hardware-verified** | Real-time **Hardware Zebra Stripes** (CXD4132 `0xF5045120` bit 20) | Syncs `BK2 0x010701B8` (`ZEBRA`), `0x010701B9` (`ZEBRA_LEVEL`, `0..7` = `70..100+`), `0x01070354` (`ZEBRA_OUT_DISP`) + AV RAM `OtherFunctionOn[5]` / `PanelZebra` / `VPH_ZEBRA`. Real-time diagonal zebra stripes verified live on RX1 LCD (`100+` IRE) and cleanly toggleable via `--zebra off`. |
-| **`--awb white \| balanced \| stock`** & **`--awb-tint m1 \| m2 \| m3 \| stock`** | **Hardware-verified** | **Modern Sony AWB + Base Green-Cast Calibration** (`white` = A7 III White Priority 100% pull-in 2430–7900 K; `balanced` = 87.5% pull-in; `--awb-tint m2` = `+7.2%` R/B vs G zero-point calibration canceling Gen-1 BIONZ green tint) | Volatile AV RAM (`0x00030001`/`0x00030008` `+0x3ee..+0x3ff` & `0x00030000` `+0x1ef/+0x1fb`, `+0x330..+0x337`, zero touch on per-unit `0x00030002`); affects Live View, JPEG, and ARW `AsShotNeutral`. Also Route A persistable via `rx1_persist.py`! |
+| **`--awb white \| balanced \| ambience \| stock`** & **`--awb-tint m1 \| m2 \| m3 \| stock`** | **Hardware-verified** | **Modern Sony AWB + Base Green-Cast Calibration** (`white` = White Priority; `balanced` = 87.5% pull-in; `ambience` = Ambience Priority keeping ~40% warmth <3400 K + 100% green removal; `--awb-tint m2` = `+7.2%` R/B vs G zero-point) | Volatile AV RAM (`0x00030001`/`0x00030008` `+0x3ee..+0x3ff` & `0x00030000` `+0x1ef/+0x1fb`, `+0x330..+0x337`, zero touch on per-unit `0x00030002`); affects Live View, JPEG, and ARW `AsShotNeutral`. Also Route A persistable via `rx1_persist.py`! |
+| **`--nr-grain film \| subtle \| stock`** | **Hardware-verified** | **Luma / Chroma NR Split (Organic Film Grain)** (`film` = 0% Luma smearing + 100% hardware Chroma NR — clean monochrome grain, zero color blotches) | Volatile AV RAM (`0x0003001b`, `0x00030010 + 0x0C`, `0x00030013`); JPEG-only (never affects ARW). Route A persistable via `rx1_persist.py`! |
+| **`--sharpness-pro clean \| soft \| stock`** | **Hardware-verified** | **Anti-Halo Aperture Overshoot & ISO Coring** (`clean` = ~42% lower white-halo overshoot + cleaner high-ISO coring; `soft` = ~58% lower) | Volatile AV RAM (`0x0003000e` overshoot clip curves + `0x00030111` 11-point ISO coring); JPEG-only. Route A persistable via `rx1_persist.py`! |
+| **`--lut3d rolloff \| modern \| stock`** | **Hardware-verified** | **Hardware `5×9×9` YCbCr 3D-LUT** (`rolloff` = S-Cinetone per-pixel highlight chroma roll-off; `modern` = roll-off + A7 IV rosy skin + filmic sky/foliage) | Volatile AV RAM (`0x00030004` `PA 0x83A0799C`, 1280B + instant dirty-flag trigger `PA 0x83AE6A98 = 1`); JPEG & Live View. Route A persistable via `rx1_persist.py`! |
 | **`--rec-limit off \| stock`** | **Hardware-verified** | **Remove 29m50s Movie Recording Limit** (`00:29:50` → `13:01:00`) | Live `BK2` RAM (`0x003c0373/74/75`, `attr=0x00`, exact OpenMemories-Tweak keys). Also Route A persistable via `rx1_persist.py`! |
 | **`--video-bitrate boost \| high \| restore`** | **Hardware-verified** | **H.264 Video Bitrate Boost** (`boost`: AVCHD PS 36M / FX 32M / MP4 20M; `high`: PS 42M / FX 38M / MP4 26M) | Pure-data volatile AV RAM (`AVCHD PQ` `PA 0x838F3A2C`, `MP4 PQ` `PA 0x838F3B28`, `MP4 FR` `PA 0x838F3D68`) with matched HRD NAL/CPB scaling. |
 
@@ -115,9 +118,10 @@ Writes to Sony's unprotected `Backup.bin` properties (`0x00030000`, `0x00030001`
 # Persist α7 V-fitted FL / FL2 / FL3 (v2) film colors:
 sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --driver auto --backup-colors-only --apply
 
-# Persist Modern Sony AWB + Base Green-Cast Calibration + Unlimited Movie Recording (preserves FL/FL2/FL3!):
+# Persist Modern Sony AWB + Green-Cast Calibration + Unlimited Recording + Post-Color ISP Suite (preserves FL/FL2/FL3!):
 sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --driver auto \
-  --awb balanced --awb-tint m2 --rec-limit off --apply --backup-dir ./backup_orig
+  --awb ambience --awb-tint m2 --rec-limit off --nr-grain film --sharpness-pro clean --lut3d modern \
+  --apply --backup-dir ./backup_orig
 
 # Restore stock colors or stock AWB/rec-limit anytime:
 sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --driver auto --backup-colors-only --restore

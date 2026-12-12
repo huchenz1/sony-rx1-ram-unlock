@@ -505,8 +505,11 @@ def run_backup_tune(
     awb: Optional[str],
     awb_tint: Optional[str],
     rec_limit: Optional[str],
+    nr_grain: Optional[str] = None,
+    sharpness_pro: Optional[str] = None,
+    lut3d: Optional[str] = None,
 ) -> int:
-    """Route A (Backup.bin only, zero nflasha8 touch): persist/restore AWB, AWB-tint, and movie rec-limit."""
+    """Route A (Backup.bin only, zero nflasha8 touch): persist/restore AWB, tint, rec-limit, NR grain, sharpness, & 3D-LUT."""
     from pmca.commands.usb import updaterShellCommand
     from pmca.usb.usbshell import UpdaterShellBackend
 
@@ -518,9 +521,13 @@ def run_backup_tune(
             live: Dict[int, bytes] = {}
             targets: Dict[int, bytes] = {}
 
-            need_t1 = bool(awb) or mode in ("status", "restore")
-            need_t0 = bool(awb or awb_tint) or mode in ("status", "restore")
-            need_rec = bool(rec_limit) or mode in ("status", "restore")
+            any_explicit = any((awb, awb_tint, rec_limit, nr_grain, sharpness_pro, lut3d))
+            need_t1 = bool(awb) or (mode in ("status", "restore") and not any_explicit)
+            need_t0 = bool(awb or awb_tint) or (mode in ("status", "restore") and not any_explicit)
+            need_rec = bool(rec_limit) or (mode in ("status", "restore") and not any_explicit)
+            need_nr = bool(nr_grain) or (mode in ("status", "restore") and not any_explicit)
+            need_sharp = bool(sharpness_pro) or (mode in ("status", "restore") and not any_explicit)
+            need_lut = bool(lut3d) or (mode in ("status", "restore") and not any_explicit)
 
             if need_t1:
                 for bkid in BK_TARGET_IDS:
@@ -555,6 +562,43 @@ def run_backup_tune(
                     if len(rb) != 1:
                         raise SystemExit(f"ABORT: Backup.bin {bkid:#010x} size {len(rb)} != 1.")
                     live[bkid] = rb
+
+            if need_nr:
+                for bkid, masks, msha in (
+                    (0x0003001B, ((0xCE, 24),), ram_tool.NR_001B_MSHA),
+                    (0x00030010, ((0x0C, 1),), ram_tool.NR_0010_MSHA),
+                    (0x00030013, ((0x06, 6),), ram_tool.NR_0013_MSHA),
+                ):
+                    rb = backend.readBackup(bkid)
+                    if len(rb) != 256:
+                        raise SystemExit(f"ABORT: Backup.bin {bkid:#010x} size {len(rb)} != 256.")
+                    mb = bytearray(rb)
+                    for s, ln in masks:
+                        mb[s : s + ln] = b"\x00" * ln
+                    if sha256_hex(bytes(mb)) != msha:
+                        raise SystemExit(f"ABORT: Backup.bin {bkid:#010x} masked SHA-256 mismatch! Nothing written.")
+                    live[bkid] = rb
+
+            if need_sharp:
+                for bkid, masks, msha in (
+                    (0x0003000E, ((0x84, 22), (0xB0, 22), (0xDC, 22), (0xF8, 4)), ram_tool.SHARP_000E_MSHA),
+                    (0x00030111, ((0x16, 22), (0x64, 22)), ram_tool.SHARP_0111_MSHA),
+                ):
+                    rb = backend.readBackup(bkid)
+                    if len(rb) != 256:
+                        raise SystemExit(f"ABORT: Backup.bin {bkid:#010x} size {len(rb)} != 256.")
+                    mb = bytearray(rb)
+                    for s, ln in masks:
+                        mb[s : s + ln] = b"\x00" * ln
+                    if sha256_hex(bytes(mb)) != msha:
+                        raise SystemExit(f"ABORT: Backup.bin {bkid:#010x} masked SHA-256 mismatch! Nothing written.")
+                    live[bkid] = rb
+
+            if need_lut:
+                rb = backend.readBackup(0x00030004)
+                cur_lut_key, _ = ram_tool.lut3d_transform(rb, "stock")
+                live[0x00030004] = rb
+                print(f"  Backup.bin 3D-LUT   : {cur_lut_key}", flush=True)
 
             # Report current Backup.bin state
             if 0x00030001 in live and 0x00030000 in live:
@@ -592,9 +636,12 @@ def run_backup_tune(
                 print(f"  Saved {len(live)} pre-write Backup.bin snapshots to {backup_dir}", flush=True)
 
             # Build targets (strict read-modify-write: preserves FL/FL2/FL3 color slots!)
-            eff_awb = "stock" if (mode == "restore" and (awb or not (awb_tint or rec_limit))) else awb
-            eff_tint = "stock" if (mode == "restore" and (awb_tint or not (awb or rec_limit))) else awb_tint
-            eff_rec = "stock" if (mode == "restore" and (rec_limit or not (awb or awb_tint))) else rec_limit
+            eff_awb = "stock" if (mode == "restore" and (awb or not any_explicit)) else awb
+            eff_tint = "stock" if (mode == "restore" and (awb_tint or not any_explicit)) else awb_tint
+            eff_rec = "stock" if (mode == "restore" and (rec_limit or not any_explicit)) else rec_limit
+            eff_nr = "stock" if (mode == "restore" and (nr_grain or not any_explicit)) else nr_grain
+            eff_sharp = "stock" if (mode == "restore" and (sharpness_pro or not any_explicit)) else sharpness_pro
+            eff_lut = "stock" if (mode == "restore" and (lut3d or not any_explicit)) else lut3d
 
             if eff_awb:
                 want_mov, want_stl, want_bmax, _ = ram_tool.AWB_PRESETS[eff_awb]
@@ -620,6 +667,29 @@ def run_backup_tune(
                 for bkid, v in zip((0x003C0373, 0x003C0374, 0x003C0375), vals):
                     targets[bkid] = bytes([v])
 
+            if eff_nr:
+                w1b, w10, w13, _ = ram_tool.NR_GRAIN_PRESETS[eff_nr]
+                o1b = bytearray(live[0x0003001B]); o1b[0xCE:0xE6] = w1b; targets[0x0003001B] = bytes(o1b)
+                o10 = bytearray(live[0x00030010]); o10[0x0C] = w10; targets[0x00030010] = bytes(o10)
+                o13 = bytearray(live[0x00030013]); o13[0x06:0x0C] = w13; targets[0x00030013] = bytes(o13)
+
+            if eff_sharp:
+                wcl, wf8, wcor, _ = ram_tool.SHARP_PRO_PRESETS[eff_sharp]
+                o0e = bytearray(live[0x0003000E])
+                for off, val in ((0x84, wcl[0]), (0xB0, wcl[1]), (0xDC, wcl[2])):
+                    o0e[off : off + 22] = pack("<11H", *([val] * 11))
+                o0e[0xF8:0xFC] = wf8
+                targets[0x0003000E] = bytes(o0e)
+                o11 = bytearray(live[0x00030111])
+                cb = pack("<11H", *wcor)
+                o11[0x16:0x2C] = cb
+                o11[0x64:0x7A] = cb
+                targets[0x00030111] = bytes(o11)
+
+            if eff_lut:
+                _, want_lut = ram_tool.lut3d_transform(live[0x00030004], eff_lut)
+                targets[0x00030004] = want_lut
+
             wrote = False
             for bkid, tgt in targets.items():
                 if tgt != live[bkid]:
@@ -635,7 +705,8 @@ def run_backup_tune(
                 print(f"  OK {bkid:#010x} ({len(got)}B): sha256={sha256_hex(got)[:16]}...", flush=True)
             print(
                 f"SUCCESS (Route A Backup.bin {mode}: awb={eff_awb or 'unchanged'}, "
-                f"awb_tint={eff_tint or 'unchanged'}, rec_limit={eff_rec or 'unchanged'}).\n"
+                f"awb_tint={eff_tint or 'unchanged'}, rec_limit={eff_rec or 'unchanged'}, "
+                f"nr_grain={eff_nr or 'unchanged'}, sharpness={eff_sharp or 'unchanged'}, lut3d={eff_lut or 'unchanged'}).\n"
                 f"  Note: FL/FL2/FL3 color tables in 0x00030001/08 were preserved intact.\n"
                 f"  Pull & re-insert battery once (cold boot) if WBI1 warm-boot snapshot cached previous values.",
                 flush=True,
@@ -833,9 +904,12 @@ def main() -> int:
     ap.add_argument("--dump-bootloader", type=Path, help="Optional directory to dump OneNAND EXBL bootloader during --probe.")
     ap.add_argument("--backup-dir", type=Path, help="Optional directory to save pre-write Backup.bin copies (Route A).")
     ap.add_argument("--backup-colors-only", action="store_true", help="Route A only: persist/restore FL/FL2/FL3 v2 in Backup.bin without touching nflasha8.")
-    ap.add_argument("--awb", choices=("white", "balanced", "stock"), help="Route A: persist AWB pull-in preset to Backup.bin (0x00030001/08 + 0x00030000).")
+    ap.add_argument("--awb", choices=("white", "balanced", "ambience", "stock"), help="Route A: persist AWB pull-in preset to Backup.bin (0x00030001/08 + 0x00030000).")
     ap.add_argument("--awb-tint", choices=("m1", "m2", "m3", "stock"), help="Route A: persist base G-M zero-point tint to Backup.bin (0x00030000 +0x330).")
     ap.add_argument("--rec-limit", choices=("off", "stock"), help="Route A: persist movie recording time limit (off=13:01:00, stock=00:29:50) to Backup.bin.")
+    ap.add_argument("--nr-grain", choices=("film", "subtle", "stock"), help="Route A: persist Luma/Chroma NR split (0x0003001b/10/13) to Backup.bin.")
+    ap.add_argument("--sharpness-pro", choices=("clean", "soft", "stock"), help="Route A: persist Anti-Halo Aperture overshoot & ISO coring (0x0003000e/0111) to Backup.bin.")
+    ap.add_argument("--lut3d", choices=("rolloff", "modern", "stock"), help="Route A: persist hardware 5x9x9 YCbCr 3D-LUT (0x00030004) to Backup.bin.")
     ap.add_argument("--i-understand-no-button-recovery", action="store_true", help="Required safety acknowledgment for Route C NAND writes.")
 
     g = ap.add_mutually_exclusive_group(required=True)
@@ -860,11 +934,14 @@ def main() -> int:
         mode = "status" if args.status else ("restore" if args.restore else "apply")
         return run_backup_colors_only(mode, args.driver, args.backup_dir)
 
-    if args.awb or args.awb_tint or args.rec_limit:
+    if args.awb or args.awb_tint or args.rec_limit or args.nr_grain or args.sharpness_pro or args.lut3d:
         if args.probe or args.stage or args.verify_and_activate:
-            raise SystemExit("ERROR: --awb/--awb-tint/--rec-limit are Route A (Backup.bin only); use --apply, --restore, or --status.")
+            raise SystemExit("ERROR: --awb/--awb-tint/--rec-limit/--nr-grain/--sharpness-pro/--lut3d are Route A (Backup.bin only); use --apply, --restore, or --status.")
         mode = "status" if args.status else ("restore" if args.restore else "apply")
-        return run_backup_tune(mode, args.driver, args.backup_dir, args.awb, args.awb_tint, args.rec_limit)
+        return run_backup_tune(
+            mode, args.driver, args.backup_dir, args.awb, args.awb_tint, args.rec_limit,
+            args.nr_grain, args.sharpness_pro, args.lut3d,
+        )
 
     if args.status or args.apply:
         raise SystemExit("ERROR: --status/--apply are for Route A (--backup-colors-only or --awb/--awb-tint/--rec-limit). For Route C use --probe, --stage, --verify-and-activate, or --restore.")
