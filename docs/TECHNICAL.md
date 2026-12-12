@@ -105,6 +105,11 @@ Because `BKID_SDF_USE_STD_QTBL` (`PA 0x83BF2EA0`) is `0`, `ModuleEncodeJpegBase.
 - **Anti-Halo Aperture Overshoot & ISO Coring (`--sharpness-pro`, `0x0003000e` & `0x00030111`)**: `YAP(stl)` (`0xC34ECBA0..0xC34ECFD6`) reads 11-ISO overshoot/undershoot clip curves (`+0x84/+0xB0/+0xDC`, stock `64/96/128`, `+0xF8..+0xFB` `40 60 80 C0`) and 11-point vertical/horizontal coring (`0x00030111 + 0x16/+0x64`, stock `[4,4,4,4,4,5,8,8,10,8,8]`). Lowering overshoot clips (`36/56/76`) and raising high-ISO coring removes harsh 2012 digital white halos.
 - **Hardware `5×9×9` YCbCr 3D-LUT (`--lut3d`, `0x00030004` @ `PA 0x83A0799C`, 1280B)**: Disassembly of `Create3DLUT` (`0xC3784984`) & selector (`0xC37855D8`) decoded the exact 3-plane `405× int8` layout (`ΔY` `+0x000`, `ΔCb` `+0x195`, `ΔCr` `+0x32A`; `Y ∈ [0,64,128,192,256]`, `Cb/Cr ∈ [-128..+128] step 32`; active in ALL Still Creative Styles + Live View) and instant rebuild dirty flag **`PA 0x83AE6A98 = 0x01`** (`0xC3AE6A7C + 0x1C`). `--lut3d rolloff` / `--lut3d modern` apply S-Cinetone per-pixel highlight chroma roll-off (`Y=192/256`) + A7 IV rosy skin tones + filmic sky/foliage while preserving `(0,0,0)` on the neutral axis; stored as compact reversible zlib-XOR diffs with zero Sony proprietary bytes.
 
+### 5.6 Auto-Exposure Program Lines (`--iso-auto-min-ss` & `--p-line`, Volatile AV RAM `.rodata`)
+- **`Psenzu` Program Line Engine (`0xC368F800`)**: Still Capture uses 202-byte Q8-APEX vertex tables (`table1[0]` @ `PA 0x8397E920` for `P`-mode, `table1[1]` @ `PA 0x8397E9EA` for `A`-mode).
+  - **`--iso-auto-min-ss`**: Patches `pt3/pt4` `Tv` and `Sum` (8 bytes) in `table1[1]` (`stock = 0x1655` = `1/80s` → `1/60s..1/500s`), matching RX1R II / A7 III / A7C II Auto-ISO floor behavior with smooth shutter fallback once Auto-ISO Max is reached.
+  - **`--p-line`**: Replaces `table1[0]` with `wide` (`F/2.0 + 1/125s`) or `street` (`F/2.0 + 1/250s`) curves that hold `F/2.0` through the entire Auto-ISO ramp before stopping down in bright daylight while respecting leaf-shutter mechanical limits (`F/2 ≤ 1/2000s`, `F/4 ≤ 1/3200s`, `F/5.6+ ≤ 1/4000s`).
+
 ---
 
 ## 6. Battery-Pull Persistence Architecture (`rx1_persist.py`, Hardware-Verified)

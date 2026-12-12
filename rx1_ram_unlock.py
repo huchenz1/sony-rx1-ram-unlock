@@ -280,6 +280,74 @@ def lut3d_transform(cur: bytes, target_key: str) -> Tuple[str, bytes]:
         raise SystemExit("ABORT: internal 3D-LUT target SHA-256 mismatch!")
     return cur_key, out
 
+
+# Auto-Exposure / Program Line tables in volatile av-cam.bin .rodata (Psenzu engine @ 0xC368F800)
+PLINE_P_PA = 0x8397E920  # table1[0] (202B, P-mode Still Capture Program Line)
+PLINE_A_PA = 0x8397E9EA  # table1[1] (202B, A-mode Still Capture Program Line)
+PLINE_SIZE = 202
+PLINE_A_MASKED_SHA256 = "4053a34336aaf041d840345b12beea6ecec6dda3e667afde3f32090d4c41bf35"
+PLINE_P_STOCK_SHA256 = "7ed136f6649b7cbd4a9f1e43c0f5d80bf85ec81d0001e601333385897e04fd5f"
+
+ISO_AUTO_MIN_SS_TV: Dict[str, int] = {
+    "1/60":  0x1600,
+    "1/80":  0x1655,  # Factory stock
+    "1/100": 0x16AB,
+    "1/125": 0x1700,  # Recommended (~A7 III / RX1R II 'FAST')
+    "1/160": 0x1755,
+    "1/200": 0x17AB,
+    "1/250": 0x1800,  # Action / Street (~A7 III / RX1R II 'FASTER')
+    "1/500": 0x1900,
+}
+
+PLINE_P_PRESETS: Dict[str, Tuple[Tuple[Tuple[int, int, int], ...], str]] = {
+    "stock": (
+        (
+            (0x1215, 0x0B00, 0x0600), (0x1215, 0x1300, 0x0600), (0x1215, 0x1300, 0x0800),
+            (0x1215, 0x1655, 0x0800), (0x1400, 0x1655, 0x0800), (0x1400, 0x1655, 0x1000),
+            (0x1500, 0x1655, 0x1000), (0x1500, 0x1700, 0x1000), (0x1600, 0x1700, 0x1000),
+            (0x1600, 0x1B00, 0x1000), (0x1700, 0x1B00, 0x1000), (0x1700, 0x1C00, 0x1000),
+            (0x1900, 0x1C00, 0x1000),
+        ),
+        "Factory RX1 P-mode (stops down to F/4.0 before raising ISO, F/5.6-F/8.0 @ 1/80-1/125s)",
+    ),
+    "wide": (
+        (
+            (0x1215, 0x0B00, 0x0600), (0x1215, 0x1300, 0x0600), (0x1215, 0x1300, 0x0800),
+            (0x1215, 0x1700, 0x0800), (0x1215, 0x1700, 0x1000), (0x1215, 0x1A00, 0x1000),
+            (0x1215, 0x1B00, 0x1000), (0x1300, 0x1B00, 0x1000), (0x1400, 0x1B00, 0x1000),
+            (0x1400, 0x1BAA, 0x1000), (0x1500, 0x1C00, 0x1000), (0x1700, 0x1C00, 0x1000),
+            (0x1900, 0x1C00, 0x1000),
+        ),
+        "Modern Wide-Aperture P-mode (holds F/2.0 + 1/125s through Auto-ISO down to ISO 100, then shutter up to 1/2000s before stopping down)",
+    ),
+    "street": (
+        (
+            (0x1215, 0x0B00, 0x0600), (0x1215, 0x1300, 0x0600), (0x1215, 0x1300, 0x0800),
+            (0x1215, 0x1800, 0x0800), (0x1215, 0x1800, 0x1000), (0x1215, 0x1B00, 0x1000),
+            (0x1300, 0x1B00, 0x1000), (0x1400, 0x1B00, 0x1000), (0x1400, 0x1BAA, 0x1000),
+            (0x1500, 0x1C00, 0x1000), (0x1700, 0x1C00, 0x1000), (0x1900, 0x1C00, 0x1000),
+        ),
+        "Fast Street P-mode (holds F/2.0 + 1/250s through Auto-ISO to freeze motion)",
+    ),
+}
+
+
+def build_pline_bytes(pts: Tuple[Tuple[int, int, int], ...]) -> bytes:
+    """Pack a 202-byte Psenzu Program Line table with 0xFFFF unused tail slots & safety checks."""
+    av = [0xFFFF] * 20
+    nd = [0xFFFF] * 20
+    tv = [0xFFFF] * 20
+    agc = [0xFFFF] * 20
+    sm = [0xFFFF] * 20
+    prev_s = -1
+    for i, (a, t, g) in enumerate(pts):
+        s = (a + 0x1000 + t + g) & 0xFFFF
+        if s < prev_s:
+            raise ValueError(f"Non-monotonic Program Line at pt{i}")
+        prev_s = s
+        av[i], nd[i], tv[i], agc[i], sm[i] = a, 0x1000, t, g, s
+    return pack("<H20H20H20H20H20H", len(pts), *av, *nd, *tv, *agc, *sm)
+
 # Live Simplified Chinese UI string resource (string_simplifiedchinese.uxc mapped in im.elf)
 UXC_ZH_VA = 0x44498000
 UXC_ZH_PAGES: Dict[int, str] = {
@@ -1969,6 +2037,83 @@ def run_lut3d(cam, mode: str, lut3d: Optional[str]) -> int:
     return 0
 
 
+def run_iso_auto_min_ss(cam, mode: str, min_ss: Optional[str]) -> int:
+    """Set A-mode ISO Auto Minimum Shutter Speed in volatile AV RAM (table1[1] @ PA 0x8397E9EA)."""
+    if not min_ss:
+        return 0
+    eff_mode = "status" if min_ss == "status" else mode
+    target_key = "1/80" if (eff_mode == "restore" or min_ss == "stock") else min_ss
+
+    raw_blk = bytearray(read_aligned(cam, PLINE_A_PA - 2, PLINE_SIZE + 2))
+    tbl = bytearray(raw_blk[2 : 2 + PLINE_SIZE])
+    masked = bytearray(tbl)
+    masked[0x58:0x5C] = b"\x00" * 4
+    masked[0xA8:0xAC] = b"\x00" * 4
+    if hashlib.sha256(masked).hexdigest() != PLINE_A_MASKED_SHA256:
+        raise SystemExit("ABORT: A-mode Program Line table1[1] masked SHA-256 mismatch! Nothing written.")
+
+    cur_tv = unpack_from("<H", tbl, 0x58)[0]
+    cur_name = next((k for k, v in ISO_AUTO_MIN_SS_TV.items() if v == cur_tv), f"custom({cur_tv:#06x})")
+    print(f"\nA-Mode ISO Auto Min. SS (table1[1] @ PA {PLINE_A_PA:#010x}): current={cur_name} (Tv={cur_tv:#06x})", flush=True)
+    if eff_mode == "status":
+        return 0
+    want_tv = ISO_AUTO_MIN_SS_TV[target_key]
+    if eff_mode == "dry-run":
+        print(f"Dry run complete (iso-auto-min-ss): would set {target_key}s (Tv={want_tv:#06x}). Nothing written.", flush=True)
+        return 0
+
+    tbl[0x58:0x5C] = pack("<HH", want_tv, want_tv)
+    tbl[0xA8:0xAC] = pack("<HH", (0x2800 + want_tv) & 0xFFFF, (0x3000 + want_tv) & 0xFFFF)
+    raw_blk[2 : 2 + PLINE_SIZE] = tbl
+    # Write only the two 8-byte 4B-aligned spans covering +0x58..+0x5b and +0xa8..+0xab
+    for off in (0x58, 0xA8):
+        # raw_blk offset = 2 + off -> align down to 4B boundary
+        a_off = (2 + off) & ~3
+        chunk = bytes(raw_blk[a_off : a_off + 8])
+        pa = (PLINE_A_PA - 2) + a_off
+        kv = pa - 0x80000000 + 0xC0000000
+        cam.writeMemory(pa, chunk)
+        if read_aligned(cam, pa, 8) != chunk or read_aligned(cam, kv, 8) != chunk:
+            raise SystemExit(f"ERROR: ISO Auto Min. SS readback mismatch @ PA {pa:#010x}!")
+    print(f"SUCCESS (iso-auto-min-ss): set A-mode Auto-ISO floor to {target_key}s (Tv={want_tv:#06x}).", flush=True)
+    return 0
+
+
+def run_p_line(cam, mode: str, p_line: Optional[str]) -> int:
+    """Replace P-mode Still Capture Program Line in volatile AV RAM (table1[0] @ PA 0x8397E920)."""
+    if not p_line:
+        return 0
+    eff_mode = "status" if p_line == "status" else mode
+    target_key = "stock" if (eff_mode == "restore" or p_line == "stock") else p_line
+
+    raw_blk = bytearray(read_aligned(cam, PLINE_P_PA, PLINE_SIZE + 2))
+    cur_tbl = bytes(raw_blk[:PLINE_SIZE])
+    cur_sha = hashlib.sha256(cur_tbl).hexdigest()
+    built = {k: build_pline_bytes(pts) for k, (pts, _) in PLINE_P_PRESETS.items()}
+    if hashlib.sha256(built["stock"]).hexdigest() != PLINE_P_STOCK_SHA256:
+        raise SystemExit("ABORT: internal stock P-line SHA-256 mismatch!")
+    cur_name = next((k for k, b in built.items() if hashlib.sha256(b).hexdigest() == cur_sha), None)
+    if cur_name is None:
+        raise SystemExit(f"ABORT: P-mode Program Line SHA-256 {cur_sha[:16]}... does not match any known preset! Nothing written.")
+    print(f"\nP-Mode Program Line (table1[0] @ PA {PLINE_P_PA:#010x}): current={cur_name}", flush=True)
+    if eff_mode == "status":
+        return 0
+    want_tbl = built[target_key]
+    wdesc = PLINE_P_PRESETS[target_key][1]
+    if eff_mode == "dry-run":
+        print(f"Dry run complete (p-line): would apply '{target_key}' — {wdesc}. Nothing written.", flush=True)
+        return 0
+
+    raw_blk[:PLINE_SIZE] = want_tbl
+    chunk = bytes(raw_blk)
+    kv = PLINE_P_PA - 0x80000000 + 0xC0000000
+    cam.writeMemory(PLINE_P_PA, chunk)
+    if read_aligned(cam, PLINE_P_PA, len(chunk)) != chunk or read_aligned(cam, kv, len(chunk)) != chunk:
+        raise SystemExit("ERROR: P-mode Program Line readback mismatch!")
+    print(f"SUCCESS (p-line): applied '{target_key}' — {wdesc}.", flush=True)
+    return 0
+
+
 def verify_and_run(
     cam,
     mode: str,
@@ -1992,6 +2137,8 @@ def verify_and_run(
     nr_grain: Optional[str] = None,
     sharpness_pro: Optional[str] = None,
     lut3d: Optional[str] = None,
+    iso_auto_min_ss: Optional[str] = None,
+    p_line: Optional[str] = None,
 ) -> int:
     rc1 = run_feature_patches(cam, mode, pgd_phys, selected_features)
     rc2 = run_color_pipeline(cam, mode, color_action, color_slot)
@@ -2007,8 +2154,10 @@ def verify_and_run(
     rc12 = run_nr_grain(cam, mode, nr_grain)
     rc13 = run_sharpness_pro(cam, mode, sharpness_pro)
     rc14 = run_lut3d(cam, mode, lut3d)
+    rc15 = run_iso_auto_min_ss(cam, mode, iso_auto_min_ss)
+    rc16 = run_p_line(cam, mode, p_line)
     print_av_cam_summary(cam)
-    return rc1 or rc2 or rc3 or rc4 or rc5 or rc6 or rc7 or rc8 or rc9 or rc10 or rc11 or rc12 or rc13 or rc14
+    return rc1 or rc2 or rc3 or rc4 or rc5 or rc6 or rc7 or rc8 or rc9 or rc10 or rc11 or rc12 or rc13 or rc14 or rc15 or rc16
 
 
 def open_live_camera(driver_name: str):
@@ -2131,6 +2280,16 @@ def main() -> int:
         choices=("rolloff", "modern", "stock", "status"),
         help="Apply hardware 5x9x9 YCbCr 3D-LUT in AV RAM (rolloff=S-Cinetone highlight roll-off, modern=roll-off+A7 IV skin+filmic sky/foliage, stock).",
     )
+    parser.add_argument(
+        "--iso-auto-min-ss",
+        choices=("1/60", "1/80", "1/100", "1/125", "1/160", "1/200", "1/250", "1/500", "stock", "status"),
+        help="Set A-mode ISO Auto Minimum Shutter Speed in volatile AV RAM (stock=1/80, recommended 1/125 or 1/250).",
+    )
+    parser.add_argument(
+        "--p-line",
+        choices=("wide", "street", "stock", "status"),
+        help="Set P-mode Still Capture Program Line in volatile AV RAM (wide=F/2.0+1/125s, street=F/2.0+1/250s, stock).",
+    )
     parser.add_argument("--pmca-dir", help="Path to Sony-PMCA-RE repository (or set PMCA_DIR env var).")
     parser.add_argument("--driver", default="libusb", choices=("libusb", "auto", "native"), help="PMCA USB driver (default: libusb).")
     parser.add_argument("--pgd", type=lambda x: int(x, 0), default=DEFAULT_PGD_PHYS, help="im.elf PGD physical address (default: 0x82be2000).")
@@ -2155,6 +2314,7 @@ def main() -> int:
         selected_features, color_action, args.rename_fl, args.date_stamp, args.pp,
         args.aspect, args.high_iso_nr, args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
         args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
+        args.iso_auto_min_ss, args.p_line,
     ))
     if not has_any:
         raise SystemExit("ERROR: nothing selected.")
@@ -2167,6 +2327,7 @@ def main() -> int:
             args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
             args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
             args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
+            args.iso_auto_min_ss, args.p_line,
         )
 
     find_pmca(args.pmca_dir)
@@ -2224,6 +2385,7 @@ def main() -> int:
                 args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
                 args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
                 args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
+                args.iso_auto_min_ss, args.p_line,
             )
         finally:
             auth.stop()
