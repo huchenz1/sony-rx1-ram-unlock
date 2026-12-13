@@ -517,6 +517,7 @@ def run_backup_tune(
     high_iso_chroma: Optional[str] = None,
     skin_protect: Optional[str] = None,
     extra_4: bool = False,
+    cnr_edge: Optional[str] = None,
 ) -> int:
     """Route A (Backup.bin only, zero nflasha8 touch): persist/restore AWB, tint, rec-limit, NR grain, sharpness, 3D-LUT, & Portrait 2nd 3D-LUT."""
     from pmca.commands.usb import updaterShellCommand
@@ -530,7 +531,7 @@ def run_backup_tune(
             live: Dict[int, bytes] = {}
             targets: Dict[int, bytes] = {}
 
-            any_explicit = any((awb, awb_tint, rec_limit, nr_grain, sharpness_pro, lut3d, portrait_lut, apc_base, zoom_sharp, high_iso_chroma, skin_protect, extra_4))
+            any_explicit = any((awb, awb_tint, rec_limit, nr_grain, sharpness_pro, lut3d, portrait_lut, apc_base, zoom_sharp, high_iso_chroma, skin_protect, extra_4, cnr_edge))
             need_t1 = bool(awb or portrait_lut or high_iso_chroma or extra_4) or (mode in ("status", "restore") and not any_explicit)
             need_t0 = bool(awb or awb_tint) or (mode in ("status", "restore") and not any_explicit)
             need_rec = bool(rec_limit) or (mode in ("status", "restore") and not any_explicit)
@@ -540,6 +541,7 @@ def run_backup_tune(
             need_plut = bool(portrait_lut) or (mode in ("status", "restore") and not any_explicit)
             need_apc = bool(apc_base) or (mode in ("status", "restore") and not any_explicit)
             need_zsharp = bool(zoom_sharp) or (mode in ("status", "restore") and not any_explicit)
+            need_cnr = bool(cnr_edge) or (mode in ("status", "restore") and not any_explicit)
 
             if need_t1:
                 for bkid in BK_TARGET_IDS:
@@ -646,6 +648,26 @@ def run_backup_tune(
                 psel = live[0x00030001][0x2F1] if 0x00030001 in live else -1
                 print(f"  Backup.bin PortLUT  : {cur_plut_key} (+0x2F1={psel:#04x})", flush=True)
 
+            if need_cnr:
+                for bkid, masks, msha in (
+                    (0x00030018, ((0x62, 22), (0xFA, 6)), ram_tool.CNR_0018_MSHA),
+                    (0x0003001A, ((0x00, 16),), ram_tool.CNR_001A_MSHA),
+                    (0x0003004A, ((0x2C, 22), (0x58, 22)), ram_tool.CNR_004A_MSHA),
+                ):
+                    rb = backend.readBackup(bkid)
+                    if len(rb) != 256:
+                        raise SystemExit(f"ABORT: Backup.bin {bkid:#010x} size {len(rb)} != 256.")
+                    mb = bytearray(rb)
+                    for s, ln in masks:
+                        mb[s : s + ln] = b"\x00" * ln
+                    if sha256_hex(bytes(mb)) != msha:
+                        raise SystemExit(f"ABORT: Backup.bin {bkid:#010x} masked SHA-256 mismatch! Nothing written.")
+                    live[bkid] = rb
+                cur_rg18 = unpack_from("<11H", live[0x00030018], 0x62)
+                cur_rg4a = unpack_from("<11H", live[0x0003004A], 0x2C)
+                cur_cnr = next((k for k, (ne, le, _) in ram_tool.CNR_EDGE_PRESETS.items() if cur_rg18 == ne and cur_rg4a == le), "custom")
+                print(f"  Backup.bin CNR Edge : {cur_cnr} (norm[3200+]={list(cur_rg18[5:])})", flush=True)
+
             # Report current Backup.bin state
             if 0x00030001 in live and 0x00030000 in live:
                 cur_mov = live[0x00030001][0x3EE:0x3F7]
@@ -694,6 +716,7 @@ def run_backup_tune(
             eff_hichroma = "stock" if (mode == "restore" and (high_iso_chroma or not any_explicit)) else high_iso_chroma
             eff_skin = "stock" if (mode == "restore" and (skin_protect or not any_explicit)) else skin_protect
             eff_extra4 = extra_4 or (mode == "restore" and not any_explicit)
+            eff_cnr = "stock" if (mode == "restore" and (cnr_edge or not any_explicit)) else cnr_edge
 
             if eff_zsharp:
                 wsp, wnm, _ = ram_tool.ZOOM_SHARP_PRESETS[eff_zsharp]
@@ -791,6 +814,20 @@ def run_backup_tune(
                 _, want_plut = ram_tool.portrait_lut_transform(live[0x00030006], eff_plut)
                 targets[0x00030006] = want_plut
 
+            if eff_cnr:
+                wn_eg, wl_eg, _ = ram_tool.CNR_EDGE_PRESETS[eff_cnr]
+                o18 = bytearray(live[0x00030018])
+                o1a = bytearray(live[0x0003001A])
+                o4a = bytearray(live[0x0003004A])
+                o18[0x62:0x78] = pack("<11H", *wn_eg)
+                o18[0xFA:0x100] = pack("<3H", *wn_eg[:3])
+                o1a[0x00:0x10] = pack("<8H", *wn_eg[3:])
+                o4a[0x2C:0x42] = pack("<11H", *wl_eg)
+                o4a[0x58:0x6E] = pack("<11H", *wl_eg)
+                targets[0x00030018] = bytes(o18)
+                targets[0x0003001A] = bytes(o1a)
+                targets[0x0003004A] = bytes(o4a)
+
             wrote = False
             for bkid, tgt in targets.items():
                 if tgt != live[bkid]:
@@ -808,7 +845,7 @@ def run_backup_tune(
                 f"SUCCESS (Route A Backup.bin {mode}: awb={eff_awb or 'unchanged'}, "
                 f"awb_tint={eff_tint or 'unchanged'}, rec_limit={eff_rec or 'unchanged'}, "
                 f"nr_grain={eff_nr or 'unchanged'}, sharpness={eff_sharp or 'unchanged'}, "
-                f"lut3d={eff_lut or 'unchanged'}, portrait_lut={eff_plut or 'unchanged'}).\n"
+                f"lut3d={eff_lut or 'unchanged'}, portrait_lut={eff_plut or 'unchanged'}, cnr_edge={eff_cnr or 'unchanged'}).\n"
                 f"  Note: FL/FL2/FL3 color tables in 0x00030001/08 were preserved intact.\n"
                 f"  Pull & re-insert battery once (cold boot) if WBI1 warm-boot snapshot cached previous values.",
                 flush=True,
@@ -1011,7 +1048,8 @@ def main() -> int:
     ap.add_argument("--rec-limit", choices=("off", "stock"), help="Route A: persist movie recording time limit (off=13:01:00, stock=00:29:50) to Backup.bin.")
     ap.add_argument("--nr-grain", choices=("film", "subtle", "stock"), help="Route A: persist Luma/Chroma NR split (0x0003001b/10/13) to Backup.bin.")
     ap.add_argument("--sharpness-pro", choices=("clean", "soft", "stock"), help="Route A: persist Anti-Halo Aperture overshoot & ISO coring (0x0003000e/0111) to Backup.bin.")
-    ap.add_argument("--lut3d", choices=("rolloff", "modern", "stock"), help="Route A: persist hardware 5x9x9 YCbCr 3D-LUT (0x00030004) to Backup.bin.")
+    ap.add_argument("--lut3d", choices=("rolloff", "modern", "modern-v2", "stock"), help="Route A: persist hardware 5x9x9 YCbCr 3D-LUT (0x00030004) to Backup.bin.")
+    ap.add_argument("--cnr-edge", choices=("clean", "stock"), help="Route A: persist edge-preserving Chroma NR split (0x00030018/1a/4a) to Backup.bin.")
     ap.add_argument("--apc-base", choices=("off", "organic", "natural", "stock"), help="Route A: persist static-JPEG APC V/H base gain (0x0003000c +0x86/+0x8B; stock 7) to Backup.bin. Hardware effect untested.")
     ap.add_argument("--zoom-sharp", choices=("neutral", "soft", "off", "stock"), help="Route A: persist Digital Zoom / SPICA sharpening multiplier (0x0003000f) to Backup.bin.")
     ap.add_argument("--high-iso-chroma", choices=("vivid", "balanced", "stock"), help="Route A: persist High-ISO Night Chroma Retention (0x00030001/08 +0x3D6/+0x3DC) to Backup.bin.")
@@ -1042,13 +1080,13 @@ def main() -> int:
         mode = "status" if args.status else ("restore" if args.restore else "apply")
         return run_backup_colors_only(mode, args.driver, args.backup_dir)
 
-    if args.awb or args.awb_tint or args.rec_limit or args.nr_grain or args.sharpness_pro or args.lut3d or args.portrait_lut or args.apc_base or args.zoom_sharp or args.high_iso_chroma or args.skin_protect or args.extra_4:
+    if args.awb or args.awb_tint or args.rec_limit or args.nr_grain or args.sharpness_pro or args.lut3d or args.portrait_lut or args.apc_base or args.zoom_sharp or args.high_iso_chroma or args.skin_protect or args.extra_4 or args.cnr_edge:
         if args.probe or args.stage or args.verify_and_activate:
-            raise SystemExit("ERROR: --awb/--awb-tint/--rec-limit/--nr-grain/--sharpness-pro/--lut3d/--portrait-lut are Route A (Backup.bin only); use --apply, --restore, or --status.")
+            raise SystemExit("ERROR: --awb/--awb-tint/--rec-limit/--nr-grain/--sharpness-pro/--lut3d/--portrait-lut/--cnr-edge are Route A (Backup.bin only); use --apply, --restore, or --status.")
         mode = "status" if args.status else ("restore" if args.restore else "apply")
         return run_backup_tune(
             mode, args.driver, args.backup_dir, args.awb, args.awb_tint, args.rec_limit,
-            args.nr_grain, args.sharpness_pro, args.lut3d, args.portrait_lut, args.apc_base, args.zoom_sharp, args.high_iso_chroma, args.skin_protect, args.extra_4,
+            args.nr_grain, args.sharpness_pro, args.lut3d, args.portrait_lut, args.apc_base, args.zoom_sharp, args.high_iso_chroma, args.skin_protect, args.extra_4, args.cnr_edge,
         )
 
     if args.status or args.apply:

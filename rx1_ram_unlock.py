@@ -269,6 +269,32 @@ LUT3D_PRESETS: Dict[str, Tuple[str, Optional[str], str]] = {
         "eNrtk8sKwjAQRa9plTZNQ4UUQ33UqlB84cKNG/H/v8WlSDcqJo21UlCogrjwrE5mkruYIcA3uJTSeNY61wk8l8/Js9YJf15hFUJKvVeqUjOwWTewfUP6Bg7XwF+9ywwMjDvUU0DI3iDWzA3TyTAnWSDUiB5ANf5jjjo7jCkRYdCXUjbRj0TAFe4y3ey2GvzMT7m8GUjqBrZ9Vw/5IG/Ci4pnhGR2UbErLWQuAq5Hyr1BxzZ58XwYUhz38cSIEDCilpKLXvYsETS/PUs6DlgLmI4CBl9SrNLYAon4erzsNmB1vc+XcgVIWDMq",
         "Modern Sony 3D-LUT (S-Cinetone highlight roll-off + A7 IV rosy skin tones + deeper filmic skies & organic foliage)",
     ),
+    "modern-v2": (
+        "81d3c0c325c4b8704be26d5895d8c53d28df54c69b2d74ae8fea5d2b6ace2604",
+        "eNrVk01rgzAYx5+qHb7EoDTS0BetrlDaTjwMcQfLLh799v0Gve5UxvCylhmT1FLaMTsY7Hf6+TzJP5jwAPwFx1Z6t1qHLoGHdrtyq/UJ/5VcUMacLPMFkSs5Ld4LXH/HiZJ4y0hSEVOUV09RpSitniqX8hPOAvtdA+VvUZuDweDg7/ZVHAQI66ZVA4RO/ICx5izns4bwCTwGmQCYDPs8p/7WEaqFeM6UUtqH6Yg4uMaIFy+vG0Ye+y7sd3EpJC2EbHMpxRVJuMhdSVGk0QDcKCvvnpTjnaOndA10bYNd8jsVgmXF4qJUmqxoFy2oDHAwu1Js+UON5wXrmWfCx1sw50IIcKkfpRH22KuQmM3qVTjUAT0ALCMHgU1NSBaBCsoIPz/G4x6oY2vz61H7Aox4aVo=",
+        "Modern Sony 3D-LUT v2 (modern + 35% Y=0 deep-shadow chroma neutralization for clean blacks)",
+    ),
+}
+
+# Post-color ISP: Chroma NR (NR_CNR) edge-preservation split (0x00030018/1a/4a, attr=0x08, Route A persistable)
+# Keeps flat-area _cn untouched to kill color blotches while lowering edge _eg to ~55% at ISO 800-25600 so reds/skin/neon edges don't bleed.
+CNR_0018_PA = 0x83A0CEA4  # +0x62..+0x77: rg_eg[11] (u16), +0xFA..+0xFF: bg_eg[0..2] (u16)
+CNR_001A_PA = 0x83A0CFA4  # +0x00..+0x0F: bg_eg[3..10] (u16)
+CNR_004A_PA = 0x83A105A4  # High-ISO NR Low path: +0x2C..+0x41: rg_eg[11], +0x58..+0x6D: bg_eg[11]
+CNR_0018_MSHA = "b0491fe41e17738e99f0d4ed0174fc4a21a7bb6df88bbc006d00cdaa5f24e55c"
+CNR_001A_MSHA = "d2dd86f1cc10525f339fefc352a8d3aea0fc20e594c6ee1957d3daee3d22e2fc"
+CNR_004A_MSHA = "b22bc04a4a606248cd69aa20754ebce2df251c8e1900fc9147ee2a1c376a584c"
+CNR_EDGE_PRESETS: Dict[str, Tuple[Tuple[int, ...], Tuple[int, ...], str]] = {
+    "stock": (
+        (6, 10, 16, 32, 48, 64, 72, 112, 144, 144, 144),
+        (6, 6, 4, 4, 6, 13, 28, 40, 80, 192, 256),
+        "Factory RX1 Chroma NR edge thresholds (identical to flat-area _cn)",
+    ),
+    "clean": (
+        (6, 10, 14, 22, 28, 36, 40, 62, 79, 79, 79),
+        (6, 6, 4, 4, 5, 8, 16, 22, 44, 106, 140),
+        "Edge-preserving Chroma NR (~55% edge _eg at ISO 800-25600, flat-area _cn untouched)",
+    ),
 }
 
 
@@ -2339,6 +2365,76 @@ def run_zoom_sharp(cam, mode: str, zoom_sharp: Optional[str]) -> int:
     return 0
 
 
+def run_cnr_edge(cam, mode: str, cnr_edge: Optional[str]) -> int:
+    """Tune Chroma NR (NR_CNR) edge-preservation thresholds (_eg) in 0x00030018/1a/4a while keeping flat-area _cn untouched."""
+    if not cnr_edge:
+        return 0
+    eff_mode = "status" if cnr_edge == "status" else mode
+    target_key = "stock" if (eff_mode == "restore" or cnr_edge == "stock") else cnr_edge
+
+    r18 = bytearray(read_aligned(cam, CNR_0018_PA, 256))
+    r1a = bytearray(read_aligned(cam, CNR_001A_PA, 256))
+    r4a = bytearray(read_aligned(cam, CNR_004A_PA, 256))
+
+    m18 = bytearray(r18)
+    m18[0x62:0x78] = b"\x00" * 22
+    m18[0xFA:0x100] = b"\x00" * 6
+    m1a = bytearray(r1a)
+    m1a[0x00:0x10] = b"\x00" * 16
+    m4a = bytearray(r4a)
+    m4a[0x2C:0x42] = b"\x00" * 22
+    m4a[0x58:0x6E] = b"\x00" * 22
+
+    if hashlib.sha256(m18).hexdigest() != CNR_0018_MSHA:
+        raise SystemExit("ABORT: AV RAM 0x00030018 masked SHA-256 mismatch! Nothing written.")
+    if hashlib.sha256(m1a).hexdigest() != CNR_001A_MSHA:
+        raise SystemExit("ABORT: AV RAM 0x0003001a masked SHA-256 mismatch! Nothing written.")
+    if hashlib.sha256(m4a).hexdigest() != CNR_004A_MSHA:
+        raise SystemExit("ABORT: AV RAM 0x0003004a masked SHA-256 mismatch! Nothing written.")
+
+    cur_rg18 = unpack_from("<11H", r18, 0x62)
+    cur_bg18 = unpack_from("<3H", r18, 0xFA) + unpack_from("<8H", r1a, 0x00)
+    cur_rg4a = unpack_from("<11H", r4a, 0x2C)
+    cur_bg4a = unpack_from("<11H", r4a, 0x58)
+    cur_name = next(
+        (k for k, (n_eg, l_eg, _) in CNR_EDGE_PRESETS.items() if cur_rg18 == n_eg and cur_bg18 == n_eg and cur_rg4a == l_eg and cur_bg4a == l_eg),
+        "custom",
+    )
+    print(
+        f"\nChroma NR Edge-Preservation (0x00030018/1a/4a): current={cur_name} | "
+        f"norm_eg[ISO3200..25600]={list(cur_rg18[5:])} low_eg[ISO3200..25600]={list(cur_rg4a[5:])}",
+        flush=True,
+    )
+    if eff_mode == "status":
+        return 0
+    wn_eg, wl_eg, wdesc = CNR_EDGE_PRESETS[target_key]
+    if eff_mode == "dry-run":
+        print(f"Dry run complete (cnr-edge): would apply '{target_key}' — {wdesc}. Nothing written.", flush=True)
+        return 0
+
+    r18[0x62:0x78] = pack("<11H", *wn_eg)
+    r18[0xFA:0x100] = pack("<3H", *wn_eg[:3])
+    r1a[0x00:0x10] = pack("<8H", *wn_eg[3:])
+    r4a[0x2C:0x42] = pack("<11H", *wl_eg)
+    r4a[0x58:0x6E] = pack("<11H", *wl_eg)
+
+    writes = (
+        ("0x00030018(rg_eg)", CNR_0018_PA, r18, 0x60, 24),
+        ("0x00030018(bg_eg)", CNR_0018_PA, r18, 0xF8, 8),
+        ("0x0003001a(bg_eg)", CNR_001A_PA, r1a, 0x00, 16),
+        ("0x0003004a(rg_eg)", CNR_004A_PA, r4a, 0x2C, 24),
+        ("0x0003004a(bg_eg)", CNR_004A_PA, r4a, 0x58, 24),
+    )
+    for label, base_pa, buf, start, length in writes:
+        chunk = bytes(buf[start : start + length])
+        kv = base_pa - 0x80000000 + 0xC0000000
+        cam.writeMemory(base_pa + start, chunk)
+        if read_aligned(cam, base_pa + start, length) != chunk or read_aligned(cam, kv + start, length) != chunk:
+            raise SystemExit(f"ERROR: {label} readback mismatch!")
+    print(f"SUCCESS (cnr-edge): applied '{target_key}' — {wdesc}.", flush=True)
+    return 0
+
+
 def run_lut3d(cam, mode: str, lut3d: Optional[str]) -> int:
     """Apply or restore CXD4132 hardware 5x9x9 YCbCr 3D-LUT (0x00030004 @ PA 0x83A0799C) & poke dirty flag."""
     if not lut3d:
@@ -2736,6 +2832,7 @@ def verify_and_run(
     zoom_sharp: Optional[str] = None,
     high_iso_chroma: Optional[str] = None,
     skin_protect: Optional[str] = None,
+    cnr_edge: Optional[str] = None,
 ) -> int:
     rc1 = run_feature_patches(cam, mode, pgd_phys, selected_features)
     rc2 = run_color_pipeline(cam, mode, color_action, color_slot)
@@ -2759,10 +2856,11 @@ def verify_and_run(
     rc20 = run_zoom_sharp(cam, mode, zoom_sharp)
     rc21 = run_high_iso_chroma(cam, mode, high_iso_chroma)
     rc22 = run_skin_protect(cam, mode, skin_protect)
+    rc23 = run_cnr_edge(cam, mode, cnr_edge)
     print_av_cam_summary(cam)
     return (
         rc1 or rc2 or rc3 or rc4 or rc5 or rc6 or rc7 or rc8 or rc9 or rc10
-        or rc11 or rc12 or rc13 or rc14 or rc15 or rc16 or rc17 or rc18 or rc19 or rc20 or rc21 or rc22
+        or rc11 or rc12 or rc13 or rc14 or rc15 or rc16 or rc17 or rc18 or rc19 or rc20 or rc21 or rc22 or rc23
     )
 
 
@@ -2883,8 +2981,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--lut3d",
-        choices=("rolloff", "modern", "stock", "status"),
-        help="Apply hardware 5x9x9 YCbCr 3D-LUT in AV RAM (rolloff=S-Cinetone highlight roll-off, modern=roll-off+A7 IV skin+filmic sky/foliage, stock).",
+        choices=("rolloff", "modern", "modern-v2", "stock", "status"),
+        help="Apply hardware 5x9x9 YCbCr 3D-LUT in AV RAM (rolloff, modern, modern-v2=+35%% Y=0 deep-shadow chroma neutralization, stock).",
     )
     parser.add_argument(
         "--iso-auto-min-ss",
@@ -2926,6 +3024,11 @@ def main() -> int:
         choices=("on", "stock", "status"),
         help="Enable hardware skin-tone NR protection (nr_sk sk_on in 0x0003001b/13; orthogonal to --nr-grain film).",
     )
+    parser.add_argument(
+        "--cnr-edge",
+        choices=("clean", "stock", "status"),
+        help="Edge-preserving Chroma NR split (0x00030018/1a/4a: keeps flat _cn, lowers edge _eg to ~55%% at ISO 800-25600).",
+    )
     parser.add_argument("--pmca-dir", help="Path to Sony-PMCA-RE repository (or set PMCA_DIR env var).")
     parser.add_argument("--driver", default="libusb", choices=("libusb", "auto", "native"), help="PMCA USB driver (default: libusb).")
     parser.add_argument("--pgd", type=lambda x: int(x, 0), default=DEFAULT_PGD_PHYS, help="im.elf PGD physical address (default: 0x82be2000).")
@@ -2959,7 +3062,7 @@ def main() -> int:
         args.aspect, args.high_iso_nr, args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
         args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
         args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica, args.zoom_sharp,
-        args.high_iso_chroma, args.skin_protect,
+        args.high_iso_chroma, args.skin_protect, args.cnr_edge,
     ))
     if not has_any and not args.apc_base:
         raise SystemExit("ERROR: nothing selected.")
@@ -2975,7 +3078,7 @@ def main() -> int:
             args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
             args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
             args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica, args.zoom_sharp,
-            args.high_iso_chroma, args.skin_protect,
+            args.high_iso_chroma, args.skin_protect, args.cnr_edge,
         )
 
     find_pmca(args.pmca_dir)
@@ -3036,7 +3139,7 @@ def main() -> int:
                 args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
                 args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
                 args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica, args.zoom_sharp,
-                args.high_iso_chroma, args.skin_protect,
+                args.high_iso_chroma, args.skin_protect, args.cnr_edge,
             )
         finally:
             auth.stop()
