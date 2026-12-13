@@ -80,10 +80,17 @@ COLOR_TABLES: Tuple[Tuple[str, int, int], ...] = (
     ("0x00030008", 0xC3A08D9C, 0x83A08D9C),
 )
 
-# Exact masked 1536-byte SHA-256 of stock 0x00030001 & 0x00030008 (Sunset/Light/Autumn + AWB 0x3ee..0x3ff + Portrait LUT sel 0x2f1 zeroed)
+# Exact masked 1536-byte SHA-256 of stock 0x00030001 & 0x00030008 (Sunset/Light/Autumn + AWB 0x3ee..0x3ff + Portrait LUT 0x2f1 + High-ISO Chroma 0x3d6..0x3d7/0x3dc..0x3dd zeroed)
 COLOR_TABLE_MASKED_SHA256: Dict[str, str] = {
-    "0x00030001": "025b158b498e21f70d1fabdffe575f7f1cf2a6544d32d73d73b1f82e7474f0b2",
-    "0x00030008": "025b158b498e21f70d1fabdffe575f7f1cf2a6544d32d73d73b1f82e7474f0b2",
+    "0x00030001": "543efc553d07a65dc6082ec0e6e7978a41c81b0fc6714b7840025e9a03273bb4",
+    "0x00030008": "543efc553d07a65dc6082ec0e6e7978a41c81b0fc6714b7840025e9a03273bb4",
+}
+
+# High-ISO global chroma retention (0x00030001/08 +0x3D6..+0x3D7 Still, +0x3DC..+0x3DD Live View; 0x10 = 1.00x)
+HIGH_ISO_CHROMA_PRESETS: Dict[str, Tuple[bytes, bytes, str]] = {
+    "stock":    (bytes([0x0E, 0x0D]), bytes([0x0F, 0x0D]), "Factory RX1 (cuts saturation 12.5%-18.75% at high ISO)"),
+    "balanced": (bytes([0x0F, 0x0E]), bytes([0x0F, 0x0E]), "Balanced Retention (93.75%/87.5% saturation at high ISO)"),
+    "vivid":    (bytes([0x10, 0x0F]), bytes([0x10, 0x0F]), "Modern BIONZ XR Night Color (100%/93.75% saturation — prevents gray high-ISO night shots)"),
 }
 
 # Master AWB parameter table 0x00030000 (1536B @ PA 0x83A06A9C; +0x1ef/+0x1fb B_max clamp, +0x330..+0x337 nominal 5500K/2856K refs)
@@ -751,6 +758,38 @@ COLOR_PRESETS: Dict[str, ColorPresetSpec] = {
         hs_movie=bytes.fromhex("eff70bf680808080050bd70e00000000f902e1f700000000"),
         camera_tips="Recommended in-slot tweaks: Contrast +1, Sharpness 0, DRO Lv2.",
     ),
+    "in-v1": ColorPresetSpec(
+        key="in-v1",
+        description="Sony IN (Instant) film look: gentle matte low saturation, cool-tinted shadows, warm nostalgic skin (row sums = 1024).",
+        mtx=pack("<9h", 1240, -240, 24, -16, 1210, -170, 40, -148, 1132),
+        hs_still=bytes.fromhex("d4c4e2c26e7276700414d21800000000f806d8f600000000"),
+        hs_movie=bytes.fromhex("d4c4e2c26e7276700414d21800000000f806d8f600000000"),
+        camera_tips="Recommended in-slot tweaks: Contrast -1 (Classic Neg curve), Sharpness -1, DRO Lv3.",
+    ),
+    "sh-v1": ColorPresetSpec(
+        key="sh-v1",
+        description="Sony SH (Soft Highkey) airy Japanese pastel look: clean desaturated tones & luminous soft highlights (row sums = 1024).",
+        mtx=pack("<9h", 1180, -172, 16, -12, 1176, -140, 28, -96, 1092),
+        hs_still=bytes.fromhex("d8cce6ca666c6c680010d614000000000004dcf800000000"),
+        hs_movie=bytes.fromhex("d8cce6ca666c6c680010d614000000000004dcf800000000"),
+        camera_tips="Recommended in-slot tweaks: Exposure Comp +0.7 EV, Contrast -2 (Portra curve), DRO Lv4.",
+    ),
+    "vv2-v1": ColorPresetSpec(
+        key="vv2-v1",
+        description="Sony VV2 (Vivid 2) modern punchy yet clean color: vibrant skies & warm reds without 2012 oversaturation (row sums = 1024).",
+        mtx=pack("<9h", 1460, -424, -12, -48, 1412, -340, 16, -216, 1224),
+        hs_still=bytes.fromhex("d5c9eacc8e8a8c8a021bd624000000000406dafa00000000"),
+        hs_movie=bytes.fromhex("d5c9eacc8e8a8c8a021bd624000000000406dafa00000000"),
+        camera_tips="Recommended in-slot tweaks: Contrast +1 (Leica curve), Sharpness 0, DRO Lv2.",
+    ),
+    "gr-pos": ColorPresetSpec(
+        key="gr-pos",
+        description="Ricoh GR Positive Film look: deep cobalt blues, rich caramel reds/oranges, restrained olive greens (row sums = 1024).",
+        mtx=pack("<9h", 1492, -456, -12, -56, 1424, -344, 44, -264, 1244),
+        hs_still=bytes.fromhex("d2c6e6c494889280061ed02800000000fc08d4f400000000"),
+        hs_movie=bytes.fromhex("d2c6e6c494889280061ed02800000000fc08d4f400000000"),
+        camera_tips="Recommended in-slot tweaks: Contrast +1 or +2, Sharpness 0, DRO Lv1..Lv2.",
+    ),
 }
 
 # Hidden Picture Profile live color engine (AV 0x4066 @ 0x83A026E0..0x83A02707):
@@ -1101,6 +1140,8 @@ def run_color_pipeline(cam, mode: str, color_action: Optional[str], slot_arg: st
             masked[sl.hs_movie_off : sl.hs_movie_off + 24] = b"\x00" * 24
         masked[0x3EE:0x400] = b"\x00" * 18
         masked[0x2F1] = 0
+        masked[0x3D6:0x3D8] = b"\x00" * 2
+        masked[0x3DC:0x3DE] = b"\x00" * 2
         actual_sha = hashlib.sha256(masked).hexdigest()
         expected_sha = COLOR_TABLE_MASKED_SHA256[tbl_name]
         if actual_sha != expected_sha:
@@ -1811,6 +1852,8 @@ def run_awb(cam, mode: str, awb: Optional[str], awb_tint: Optional[str] = None) 
             masked[sl.hs_movie_off : sl.hs_movie_off + 24] = b"\x00" * 24
         masked[0x3EE:0x400] = b"\x00" * 18
         masked[0x2F1] = 0
+        masked[0x3D6:0x3D8] = b"\x00" * 2
+        masked[0x3DC:0x3DE] = b"\x00" * 2
         if hashlib.sha256(masked).hexdigest() != COLOR_TABLE_MASKED_SHA256[tbl_name]:
             raise SystemExit(f"ABORT: AV RAM {tbl_name} @ PA {tbl_pa:#010x} masked SHA-256 mismatch! Nothing written.")
         t1_tables[tbl_name] = raw
@@ -2043,7 +2086,16 @@ def run_nr_grain(cam, mode: str, nr_grain: Optional[str]) -> int:
         raise SystemExit("ABORT: AV RAM NR table (0x0003001b/10/13) masked SHA-256 mismatch! Nothing written.")
 
     cur_1b, cur_10, cur_13 = bytes(b1b[0xCE:0xE6]), b10[0x0C], bytes(b13[0x06:0x0C])
-    cur_name = next((k for k, (p1b, p10, p13, _) in NR_GRAIN_PRESETS.items() if cur_1b == p1b and cur_10 == p10 and cur_13 == p13), "custom")
+    # Mask out sk_on (byte +5 of each 8B band & byte +5 of lv) so --nr-grain and --skin-protect are orthogonal
+    def _strip_sk_1b(buf24: bytes) -> bytes:
+        b = bytearray(buf24)
+        b[5] = b[13] = b[21] = 0
+        return bytes(b)
+    def _strip_sk_13(buf6: bytes) -> bytes:
+        b = bytearray(buf6)
+        b[5] = 0
+        return bytes(b)
+    cur_name = next((k for k, (p1b, p10, p13, _) in NR_GRAIN_PRESETS.items() if _strip_sk_1b(cur_1b) == p1b and cur_10 == p10 and _strip_sk_13(cur_13) == p13), "custom")
     print(
         f"\nLuma/Chroma NR Split (0x0003001b/10/13): current={cur_name} | "
         f"still_hi={list(cur_1b[:6])} gate={cur_10} lv={list(cur_13)}",
@@ -2056,9 +2108,15 @@ def run_nr_grain(cam, mode: str, nr_grain: Optional[str]) -> int:
         print(f"Dry run complete (nr-grain): would apply '{target_key}' — {wdesc}. Nothing written.", flush=True)
         return 0
 
-    b1b[0xCE:0xE6] = w1b
+    # Preserve existing sk_on bytes unless explicitly restoring
+    nb1b = bytearray(w1b)
+    nb13 = bytearray(w13)
+    if eff_mode != "restore":
+        nb1b[5], nb1b[13], nb1b[21] = cur_1b[5], cur_1b[13], cur_1b[21]
+        nb13[5] = cur_13[5]
+    b1b[0xCE:0xE6] = nb1b
     b10[0x0C] = w10
-    b13[0x06:0x0C] = w13
+    b13[0x06:0x0C] = nb13
     for label, pa, buf, start, length in (
         ("0x0003001b", NR_001B_PA, b1b, 0xCC, 28),
         ("0x00030010", NR_0010_PA, b10, 0x0C, 4),
@@ -2366,6 +2424,8 @@ def run_portrait_lut(cam, mode: str, portrait_lut: Optional[str]) -> int:
             masked[sl.hs_movie_off : sl.hs_movie_off + 24] = b"\x00" * 24
         masked[0x3EE:0x400] = b"\x00" * 18
         masked[0x2F1] = 0
+        masked[0x3D6:0x3D8] = b"\x00" * 2
+        masked[0x3DC:0x3DE] = b"\x00" * 2
         if hashlib.sha256(masked).hexdigest() != COLOR_TABLE_MASKED_SHA256[tbl_name]:
             raise SystemExit(f"ABORT: AV RAM {tbl_name} masked SHA-256 mismatch! Nothing written.")
         t1_tables[tbl_name] = raw
@@ -2505,6 +2565,90 @@ def run_bw_leica(cam, mode: str, bw_leica: Optional[str]) -> int:
     return 0
 
 
+def run_high_iso_chroma(cam, mode: str, hi_chroma: Optional[str]) -> int:
+    """Tune high-ISO global chroma retention (0x00030001/08 +0x3D6..+0x3D7 Still & +0x3DC..+0x3DD LV)."""
+    if not hi_chroma:
+        return 0
+    eff_mode = "status" if hi_chroma == "status" else mode
+    target_key = "stock" if (eff_mode == "restore" or hi_chroma == "stock") else hi_chroma
+
+    t1_tables: Dict[str, bytearray] = {}
+    for tbl_name, _tbl_va, tbl_pa in COLOR_TABLES:
+        raw = bytearray(read_aligned(cam, tbl_pa, COLOR_TABLE_SIZE))
+        masked = bytearray(raw)
+        for sl in COLOR_SLOTS.values():
+            masked[sl.mtx_off : sl.mtx_off + 18] = b"\x00" * 18
+            masked[sl.hs_still_off : sl.hs_still_off + 24] = b"\x00" * 24
+            masked[sl.hs_movie_off : sl.hs_movie_off + 24] = b"\x00" * 24
+        masked[0x3EE:0x400] = b"\x00" * 18
+        masked[0x2F1] = 0
+        masked[0x3D6:0x3D8] = b"\x00" * 2
+        masked[0x3DC:0x3DE] = b"\x00" * 2
+        if hashlib.sha256(masked).hexdigest() != COLOR_TABLE_MASKED_SHA256[tbl_name]:
+            raise SystemExit(f"ABORT: AV RAM {tbl_name} masked SHA-256 mismatch! Nothing written.")
+        t1_tables[tbl_name] = raw
+
+    cur_stl = bytes(t1_tables["0x00030001"][0x3D6:0x3D8])
+    cur_lv = bytes(t1_tables["0x00030001"][0x3DC:0x3DE])
+    cur_name = next((k for k, (ps, pl, _) in HIGH_ISO_CHROMA_PRESETS.items() if cur_stl == ps and cur_lv == pl), "custom")
+    print(f"\nHigh-ISO Night Chroma Retention (0x00030001/08 +0x3D6/+0x3DC): current={cur_name} | still={cur_stl.hex()} lv={cur_lv.hex()}", flush=True)
+    if eff_mode == "status":
+        return 0
+    ws, wl, wdesc = HIGH_ISO_CHROMA_PRESETS[target_key]
+    if eff_mode == "dry-run":
+        print(f"Dry run complete (high-iso-chroma): would apply '{target_key}' — {wdesc}. Nothing written.", flush=True)
+        return 0
+
+    for tbl_name, tbl_va, tbl_pa in COLOR_TABLES:
+        raw = t1_tables[tbl_name]
+        raw[0x3D6:0x3D8] = ws
+        raw[0x3DC:0x3DE] = wl
+        chunk = bytes(raw[0x3D4:0x3E0])  # 12B 4-byte aligned
+        cam.writeMemory(tbl_pa + 0x3D4, chunk)
+        if read_aligned(cam, tbl_pa + 0x3D4, 12) != chunk or read_aligned(cam, tbl_va + 0x3D4, 12) != chunk:
+            raise SystemExit(f"ERROR: High-ISO chroma readback mismatch in {tbl_name}!")
+    print(f"SUCCESS (high-iso-chroma): applied '{target_key}' — {wdesc}.", flush=True)
+    return 0
+
+
+def run_skin_protect(cam, mode: str, skin_protect: Optional[str]) -> int:
+    """Toggle hardware skin-tone NR protection (nr_sk sk_on in 0x0003001b & 0x00030013, orthogonal to --nr-grain)."""
+    if not skin_protect:
+        return 0
+    eff_mode = "status" if skin_protect == "status" else mode
+    want_val = 0 if (eff_mode == "restore" or skin_protect == "stock") else 1
+
+    b1b = bytearray(read_aligned(cam, NR_001B_PA, 256))
+    b13 = bytearray(read_aligned(cam, NR_0013_PA, 256))
+    m1b = bytearray(b1b); m1b[0xCE:0xE6] = b"\x00" * 24
+    m13 = bytearray(b13); m13[0x06:0x0C] = b"\x00" * 6
+    if hashlib.sha256(m1b).hexdigest() != NR_001B_MSHA or hashlib.sha256(m13).hexdigest() != NR_0013_MSHA:
+        raise SystemExit("ABORT: AV RAM NR table (0x0003001b/13) masked SHA-256 mismatch! Nothing written.")
+
+    cur_sk = (b1b[0xD3], b1b[0xDB], b1b[0xE3], b13[0x0B])
+    cur_state = "on" if all(v == 1 for v in cur_sk) else ("stock" if all(v == 0 for v in cur_sk) else f"custom{cur_sk}")
+    print(f"\nHardware Skin-Tone Protection (nr_sk sk_on in 0x0003001b/13): current={cur_state} | sk_on={list(cur_sk)}", flush=True)
+    if eff_mode == "status":
+        return 0
+    if eff_mode == "dry-run":
+        print(f"Dry run complete (skin-protect): would set sk_on={want_val} (preserving existing --nr-grain). Nothing written.", flush=True)
+        return 0
+
+    b1b[0xD3] = b1b[0xDB] = b1b[0xE3] = want_val
+    b13[0x0B] = want_val
+    for label, pa, buf, start, length in (
+        ("0x0003001b", NR_001B_PA, b1b, 0xCC, 28),
+        ("0x00030013", NR_0013_PA, b13, 0x04, 8),
+    ):
+        chunk = bytes(buf[start : start + length])
+        kv = pa - 0x80000000 + 0xC0000000
+        cam.writeMemory(pa + start, chunk)
+        if read_aligned(cam, pa + start, length) != chunk or read_aligned(cam, kv + start, length) != chunk:
+            raise SystemExit(f"ERROR: Skin-protect readback mismatch in {label}!")
+    print(f"SUCCESS (skin-protect): set hardware nr_sk sk_on={want_val} (orthogonal to --nr-grain film).", flush=True)
+    return 0
+
+
 def verify_and_run(
     cam,
     mode: str,
@@ -2534,6 +2678,8 @@ def verify_and_run(
     tone_curve: Optional[str] = None,
     bw_leica: Optional[str] = None,
     zoom_sharp: Optional[str] = None,
+    high_iso_chroma: Optional[str] = None,
+    skin_protect: Optional[str] = None,
 ) -> int:
     rc1 = run_feature_patches(cam, mode, pgd_phys, selected_features)
     rc2 = run_color_pipeline(cam, mode, color_action, color_slot)
@@ -2555,10 +2701,12 @@ def verify_and_run(
     rc18 = run_tone_curve(cam, mode, tone_curve)
     rc19 = run_bw_leica(cam, mode, bw_leica)
     rc20 = run_zoom_sharp(cam, mode, zoom_sharp)
+    rc21 = run_high_iso_chroma(cam, mode, high_iso_chroma)
+    rc22 = run_skin_protect(cam, mode, skin_protect)
     print_av_cam_summary(cam)
     return (
         rc1 or rc2 or rc3 or rc4 or rc5 or rc6 or rc7 or rc8 or rc9 or rc10
-        or rc11 or rc12 or rc13 or rc14 or rc15 or rc16 or rc17 or rc18 or rc19 or rc20
+        or rc11 or rc12 or rc13 or rc14 or rc15 or rc16 or rc17 or rc18 or rc19 or rc20 or rc21 or rc22
     )
 
 
@@ -2712,6 +2860,16 @@ def main() -> int:
         choices=("neutral", "soft", "off", "stock", "status"),
         help="Reduce/remove extra SPICA & Digital Zoom sharpening (0x0003000f) during 2x-4x crop/CIZ without affecting 1.0x native.",
     )
+    parser.add_argument(
+        "--high-iso-chroma",
+        choices=("vivid", "balanced", "stock", "status"),
+        help="Retain vibrant night/high-ISO color saturation in 0x00030001/08 (+0x3D6/+0x3DC) instead of stock 12.5-18.75%% drop.",
+    )
+    parser.add_argument(
+        "--skin-protect",
+        choices=("on", "stock", "status"),
+        help="Enable hardware skin-tone NR protection (nr_sk sk_on in 0x0003001b/13; orthogonal to --nr-grain film).",
+    )
     parser.add_argument("--pmca-dir", help="Path to Sony-PMCA-RE repository (or set PMCA_DIR env var).")
     parser.add_argument("--driver", default="libusb", choices=("libusb", "auto", "native"), help="PMCA USB driver (default: libusb).")
     parser.add_argument("--pgd", type=lambda x: int(x, 0), default=DEFAULT_PGD_PHYS, help="im.elf PGD physical address (default: 0x82be2000).")
@@ -2745,6 +2903,7 @@ def main() -> int:
         args.aspect, args.high_iso_nr, args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
         args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
         args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica, args.zoom_sharp,
+        args.high_iso_chroma, args.skin_protect,
     ))
     if not has_any and not args.apc_base:
         raise SystemExit("ERROR: nothing selected.")
@@ -2760,6 +2919,7 @@ def main() -> int:
             args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
             args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
             args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica, args.zoom_sharp,
+            args.high_iso_chroma, args.skin_protect,
         )
 
     find_pmca(args.pmca_dir)
@@ -2820,6 +2980,7 @@ def main() -> int:
                 args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
                 args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
                 args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica, args.zoom_sharp,
+                args.high_iso_chroma, args.skin_protect,
             )
         finally:
             auth.stop()

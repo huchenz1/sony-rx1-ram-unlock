@@ -39,6 +39,7 @@
   - **`bw-orange21`** *（离线已验证）* — 橙镜 #21（57.5% R / 42.5% G / 0.0% B，经典街头/人像反差）
   - **`bw-yellow8`** *（离线已验证）* — 黄镜 #8 K2（34.9% R / 62.9% G / 2.2% B，日常自然黑白影调）
   - **`bw-green11`** *（离线已验证）* — 绿镜 #11 X1（17.7% R / 75.4% G / 6.9% B，植被层次与通透肤色）
+- 另新增 4 套现代创意外观（`--color <槽位>=in-v1|sh-v1|vv2-v1|gr-pos`，严格行和 `= 1024` 零灰阶偏色）：**`in-v1`**（索尼拍立得 `IN`）、**`sh-v1`**（日系清透高调 `SH`）、**`vv2-v1`**（现代通透鲜明 `VV2`）、**`gr-pos`**（理光 GR 正片）。
 
 ### 3. 机内简体中文菜单实时改名（`--rename-fl`，真机已验证）
 通过 `im.elf` 页表动态定位 `string_simplifiedchinese.uxc` 的 `+0x2000` 与 `+0x3000` 页并校验 4 KiB 掩码 SHA-256，在 RAM 中原地将菜单文字 **`黄昏` → `FL`**、**`红叶` → `FL2`**、**`轻淡` → `FL3`**！
@@ -58,6 +59,8 @@
 | **`--nr-grain film \| subtle \| stock`** | **真机已验证** | **亮度/色度降噪分离（有机胶片颗粒）**（`film` = 0% 亮度油画涂抹 + 100% 硬件色度降噪，高感呈细腻黑白胶片颗粒、零红绿彩噪） | 易失 AV RAM（`0x0003001b`、`0x00030010 + 0x0C`、`0x00030013`），仅作用于 JPEG（绝不影响 ARW）；支持 Route A 永久固化。 |
 | **`--sharpness-pro clean \| soft \| stock`** | **真机已验证** | **精细锐化去白边 & 高感 Coring**（`clean` 亮/暗边过冲限幅降约 42% + 11 档高 ISO Coring；`soft` 降约 58%） | 易失 AV RAM（`0x0003000e` 过冲限幅曲线 + `0x00030111` 11 档 ISO Coring），仅作用于 JPEG；支持 Route A 永久固化。 |
 | **`--zoom-sharp neutral \| soft \| off \| stock`** | **真机已验证** | **数码变焦 / 清晰影像缩放 / SPICA 额外锐化控制**（`neutral` 1.00× 零额外加锐；`soft` 0.69×–0.56× 柔化去硬边；`off` 0.25×–0.00×；原生 35mm 完全不动） | 易失 AV RAM（`0x0003000f` `PA 0x83A0C5A4` SPICA 与普通变焦 `apgain_DigitalZOOM` 乘数），仅作用于 JPEG；支持 Route A 永久固化。 |
+| **`--high-iso-chroma vivid \| balanced \| stock`** | *离线已验证* | **高 ISO 夜景色彩保持**（`vivid` = 高感保持 100%/93.75% 饱和度，告别原厂夜景砍 12.5%–18.75% 饱和度发灰） | 易失 AV RAM（`0x00030001`/`0x00030008` `+0x3D6..+0x3D7` & `+0x3DC..+0x3DD`）；支持 Route A 永久固化。 |
+| **`--skin-protect on \| stock`** | *离线已验证* | **硬件肤色区域独立保护**（开启 `nr_sk` `sk_on=1`，背景保持胶片颗粒的同时柔和细腻肤色） | 易失 AV RAM（`0x0003001b` `+0xD3/+0xDB/+0xE3` 与 `0x00030013 +0x0B`，与 `--nr-grain film` 完全正交）；支持 Route A 永久固化。 |
 | **`--lut3d rolloff \| modern \| stock`** | **真机已验证** | **硬件 `5×9×9` YCbCr 3D-LUT**（`rolloff` = S-Cinetone 逐像素高光色度滚落；`modern` = 高光滚落 + A7 IV 红润肤色 + 胶片天空/绿叶） | 易失 AV RAM（`0x00030004` `PA 0x83A0799C` 1280B + 脏标志 `PA 0x83AE6A98 = 1` 实时重建），对实时取景与直出 JPEG 生效；支持 Route A 永久固化。 |
 | **`--tone-curve filmic`** | *已写入真机（观感待调）* | **4 条可选 10-bit 硬件胶片影调曲线**，对应机内对比度 -2/-1/+1/+2（Portra / Classic Neg / 徕卡 / S-Cinetone）+ FL3 基础伽马校准 | 易失 AV RAM（`ToneTbl_Contrast` `PA 0x8395DF96..0x83961795`、FL3 伽马 pair 7）；对比度 0 保持原厂，拔电池恢复。 |
 | **`--portrait-lut classic-neg \| gr-neg \| classic-chrome \| stock`** | *已写入真机（观感待调）* | **肖像槽位独占第二张硬件 5x9x9 3D-LUT**（富士 Classic Negative / 理光 GR Negative / Classic Chrome），不影响标准/FL/FL2/FL3 | `0x00030006`（`PA 0x83A0839C`）+ 选择字节 `0x00030001/08 +0x2F1 = 0x02`；支持 `rx1_persist.py --portrait-lut` 路线 A 固化。 |

@@ -356,6 +356,8 @@ def build_fl_backup_table(base_tbl: bytes, mode: str) -> bytes:
         masked[sl.hs_movie_off : sl.hs_movie_off + 24] = b"\x00" * 24
     masked[0x3EE:0x400] = b"\x00" * 18
     masked[0x2F1] = 0
+    masked[0x3D6:0x3D8] = b"\x00" * 2
+    masked[0x3DC:0x3DE] = b"\x00" * 2
     want_msha = ram_tool.COLOR_TABLE_MASKED_SHA256["0x00030001"]
     if sha256_hex(bytes(masked)) != want_msha:
         raise SystemExit("ABORT: Backup.bin color table masked SHA-256 mismatch! Nothing written.")
@@ -373,7 +375,7 @@ def build_fl_backup_table(base_tbl: bytes, mode: str) -> bytes:
             out[sl.hs_movie_off : sl.hs_movie_off + 24] = pr.hs_movie
     res = bytes(out)
     stock_awb = ram_tool.AWB_PRESETS["stock"][0] + ram_tool.AWB_PRESETS["stock"][1]
-    if mode == "restore" and res[0x3EE:0x400] == stock_awb and res[0x2F1] == 0 and sha256_hex(res) != BK_STOCK_SHA256:
+    if mode == "restore" and res[0x3EE:0x400] == stock_awb and res[0x2F1] == 0 and res[0x3D6:0x3D8] == bytes([0x0E, 0x0D]) and sha256_hex(res) != BK_STOCK_SHA256:
         raise SystemExit("ABORT: restored Backup.bin table SHA-256 != stock!")
     return res
 
@@ -512,6 +514,8 @@ def run_backup_tune(
     portrait_lut: Optional[str] = None,
     apc_base: Optional[str] = None,
     zoom_sharp: Optional[str] = None,
+    high_iso_chroma: Optional[str] = None,
+    skin_protect: Optional[str] = None,
 ) -> int:
     """Route A (Backup.bin only, zero nflasha8 touch): persist/restore AWB, tint, rec-limit, NR grain, sharpness, 3D-LUT, & Portrait 2nd 3D-LUT."""
     from pmca.commands.usb import updaterShellCommand
@@ -525,11 +529,11 @@ def run_backup_tune(
             live: Dict[int, bytes] = {}
             targets: Dict[int, bytes] = {}
 
-            any_explicit = any((awb, awb_tint, rec_limit, nr_grain, sharpness_pro, lut3d, portrait_lut, apc_base, zoom_sharp))
-            need_t1 = bool(awb or portrait_lut) or (mode in ("status", "restore") and not any_explicit)
+            any_explicit = any((awb, awb_tint, rec_limit, nr_grain, sharpness_pro, lut3d, portrait_lut, apc_base, zoom_sharp, high_iso_chroma, skin_protect))
+            need_t1 = bool(awb or portrait_lut or high_iso_chroma) or (mode in ("status", "restore") and not any_explicit)
             need_t0 = bool(awb or awb_tint) or (mode in ("status", "restore") and not any_explicit)
             need_rec = bool(rec_limit) or (mode in ("status", "restore") and not any_explicit)
-            need_nr = bool(nr_grain) or (mode in ("status", "restore") and not any_explicit)
+            need_nr = bool(nr_grain or skin_protect) or (mode in ("status", "restore") and not any_explicit)
             need_sharp = bool(sharpness_pro) or (mode in ("status", "restore") and not any_explicit)
             need_lut = bool(lut3d) or (mode in ("status", "restore") and not any_explicit)
             need_plut = bool(portrait_lut) or (mode in ("status", "restore") and not any_explicit)
@@ -548,6 +552,8 @@ def run_backup_tune(
                         masked[sl.hs_movie_off : sl.hs_movie_off + 24] = b"\x00" * 24
                     masked[0x3EE:0x400] = b"\x00" * 18
                     masked[0x2F1] = 0
+                    masked[0x3D6:0x3D8] = b"\x00" * 2
+                    masked[0x3DC:0x3DE] = b"\x00" * 2
                     if sha256_hex(bytes(masked)) != ram_tool.COLOR_TABLE_MASKED_SHA256["0x00030001"]:
                         raise SystemExit(f"ABORT: Backup.bin {bkid:#010x} masked SHA-256 mismatch! Nothing written.")
                     live[bkid] = raw
@@ -684,6 +690,8 @@ def run_backup_tune(
             eff_plut = "stock" if (mode == "restore" and (portrait_lut or not any_explicit)) else portrait_lut
             eff_apc = "stock" if (mode == "restore" and (apc_base or not any_explicit)) else apc_base
             eff_zsharp = "stock" if (mode == "restore" and (zoom_sharp or not any_explicit)) else zoom_sharp
+            eff_hichroma = "stock" if (mode == "restore" and (high_iso_chroma or not any_explicit)) else high_iso_chroma
+            eff_skin = "stock" if (mode == "restore" and (skin_protect or not any_explicit)) else skin_protect
 
             if eff_zsharp:
                 wsp, wnm, _ = ram_tool.ZOOM_SHARP_PRESETS[eff_zsharp]
@@ -697,7 +705,7 @@ def run_backup_tune(
                 oa[0x86] = oa[0x8B] = ram_tool.APC_LEVELS[eff_apc]
                 targets[0x0003000C] = bytes(oa)
 
-            if eff_awb or eff_plut:
+            if eff_awb or eff_plut or eff_hichroma:
                 for bkid in BK_TARGET_IDS:
                     out = bytearray(live[bkid])
                     if eff_awb:
@@ -706,6 +714,10 @@ def run_backup_tune(
                         out[0x3F7:0x400] = want_stl
                     if eff_plut:
                         out[0x2F1] = ram_tool.PORTRAIT_LUT_PRESETS[eff_plut][2]
+                    if eff_hichroma:
+                        ws, wl, _ = ram_tool.HIGH_ISO_CHROMA_PRESETS[eff_hichroma]
+                        out[0x3D6:0x3D8] = ws
+                        out[0x3DC:0x3DE] = wl
                     targets[bkid] = bytes(out)
 
             if eff_awb or eff_tint:
@@ -724,11 +736,25 @@ def run_backup_tune(
                 for bkid, v in zip((0x003C0373, 0x003C0374, 0x003C0375), vals):
                     targets[bkid] = bytes([v])
 
-            if eff_nr:
-                w1b, w10, w13, _ = ram_tool.NR_GRAIN_PRESETS[eff_nr]
-                o1b = bytearray(live[0x0003001B]); o1b[0xCE:0xE6] = w1b; targets[0x0003001B] = bytes(o1b)
-                o10 = bytearray(live[0x00030010]); o10[0x0C] = w10; targets[0x00030010] = bytes(o10)
-                o13 = bytearray(live[0x00030013]); o13[0x06:0x0C] = w13; targets[0x00030013] = bytes(o13)
+            if eff_nr or eff_skin:
+                o1b = bytearray(live[0x0003001B])
+                o10 = bytearray(live[0x00030010])
+                o13 = bytearray(live[0x00030013])
+                if eff_nr:
+                    w1b, w10, w13, _ = ram_tool.NR_GRAIN_PRESETS[eff_nr]
+                    cur_sk = (o1b[0xD3], o1b[0xDB], o1b[0xE3], o13[0x0B])
+                    o1b[0xCE:0xE6] = w1b
+                    o10[0x0C] = w10
+                    o13[0x06:0x0C] = w13
+                    if mode != "restore" and not eff_skin:
+                        o1b[0xD3], o1b[0xDB], o1b[0xE3], o13[0x0B] = cur_sk
+                if eff_skin:
+                    sk = 0 if eff_skin == "stock" else 1
+                    o1b[0xD3] = o1b[0xDB] = o1b[0xE3] = sk
+                    o13[0x0B] = sk
+                targets[0x0003001B] = bytes(o1b)
+                targets[0x00030010] = bytes(o10)
+                targets[0x00030013] = bytes(o13)
 
             if eff_sharp:
                 wcl, wf8, wcor, _ = ram_tool.SHARP_PRO_PRESETS[eff_sharp]
@@ -974,6 +1000,8 @@ def main() -> int:
     ap.add_argument("--lut3d", choices=("rolloff", "modern", "stock"), help="Route A: persist hardware 5x9x9 YCbCr 3D-LUT (0x00030004) to Backup.bin.")
     ap.add_argument("--apc-base", choices=("off", "organic", "natural", "stock"), help="Route A: persist static-JPEG APC V/H base gain (0x0003000c +0x86/+0x8B; stock 7) to Backup.bin. Hardware effect untested.")
     ap.add_argument("--zoom-sharp", choices=("neutral", "soft", "off", "stock"), help="Route A: persist Digital Zoom / SPICA sharpening multiplier (0x0003000f) to Backup.bin.")
+    ap.add_argument("--high-iso-chroma", choices=("vivid", "balanced", "stock"), help="Route A: persist High-ISO Night Chroma Retention (0x00030001/08 +0x3D6/+0x3DC) to Backup.bin.")
+    ap.add_argument("--skin-protect", choices=("on", "stock"), help="Route A: persist hardware skin-tone NR protection (nr_sk sk_on in 0x0003001b/13) to Backup.bin.")
     ap.add_argument("--portrait-lut", choices=("classic-neg", "gr-neg", "classic-chrome", "stock"), help="Route A: persist Portrait-exclusive 2nd 3D-LUT (0x00030006 + +0x2F1=0x02) to Backup.bin.")
     ap.add_argument("--i-understand-no-button-recovery", action="store_true", help="Required safety acknowledgment for Route C NAND writes.")
 
@@ -999,13 +1027,13 @@ def main() -> int:
         mode = "status" if args.status else ("restore" if args.restore else "apply")
         return run_backup_colors_only(mode, args.driver, args.backup_dir)
 
-    if args.awb or args.awb_tint or args.rec_limit or args.nr_grain or args.sharpness_pro or args.lut3d or args.portrait_lut or args.apc_base or args.zoom_sharp:
+    if args.awb or args.awb_tint or args.rec_limit or args.nr_grain or args.sharpness_pro or args.lut3d or args.portrait_lut or args.apc_base or args.zoom_sharp or args.high_iso_chroma or args.skin_protect:
         if args.probe or args.stage or args.verify_and_activate:
             raise SystemExit("ERROR: --awb/--awb-tint/--rec-limit/--nr-grain/--sharpness-pro/--lut3d/--portrait-lut are Route A (Backup.bin only); use --apply, --restore, or --status.")
         mode = "status" if args.status else ("restore" if args.restore else "apply")
         return run_backup_tune(
             mode, args.driver, args.backup_dir, args.awb, args.awb_tint, args.rec_limit,
-            args.nr_grain, args.sharpness_pro, args.lut3d, args.portrait_lut, args.apc_base, args.zoom_sharp,
+            args.nr_grain, args.sharpness_pro, args.lut3d, args.portrait_lut, args.apc_base, args.zoom_sharp, args.high_iso_chroma, args.skin_protect,
         )
 
     if args.status or args.apply:
