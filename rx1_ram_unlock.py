@@ -229,6 +229,17 @@ SHARP_PRO_PRESETS: Dict[str, Tuple[Tuple[int, int, int], bytes, Tuple[int, ...],
     ),
 }
 
+# Post-color ISP: Digital Zoom / CIZ / SPICA extra sharpening multiplier (0x0003000f @ PA 0x83A0C5A4, 256B, attr=0x08)
+# SPICA Y-axis @ +0x62..+0x69 (1.0x/2.0x/2.8x/4.0x); Normal DZoom Y-axis @ +0xE8..+0xED (1.0x/2.0x/4.0x); 0x80 = 1.00x
+ZOOM_SHARP_000F_PA = 0x83A0C5A4
+ZOOM_SHARP_000F_MSHA = "d315757df9f900eb8e9e2d7c8e5b8506bc120fd1c623059ce6788d73977d4f37"
+ZOOM_SHARP_PRESETS: Dict[str, Tuple[Tuple[int, int, int, int], Tuple[int, int, int], str]] = {
+    "stock":   ((0x80, 0x70, 0xA0, 0xA0), (0x80, 0xA0, 0xA0), "Factory RX1 (+25% extra sharpening at 2x-4x digital/CIZ zoom)"),
+    "neutral": ((0x80, 0x70, 0x80, 0x80), (0x80, 0x80, 0x80), "Zero Extra Zoom Sharpening (caps 2x-4x multiplier at 1.00x = same as 35mm native)"),
+    "soft":    ((0x80, 0x58, 0x50, 0x48), (0x80, 0x58, 0x48), "Organic Soft Zoom (reduces sharpening to 0.69x-0.56x during 2x-4x digital/CIZ crop)"),
+    "off":     ((0x80, 0x20, 0x10, 0x00), (0x80, 0x20, 0x00), "Near-Zero Zoom Sharpening (0.25x @ 2x, 0.00x @ 4x; 1.0x native untouched)"),
+}
+
 # Post-color ISP: Hardware 5x9x9 YCbCr 3D-LUT (0x00030004 @ PA 0x83A0799C, 1280B; dirty flag @ PA 0x83AE6A98)
 # Stores only compact zlib-compressed XOR diffs against stock (zero Sony proprietary bytes), 100% bit-exact reversible.
 LUT3D_PA = 0x83A0799C
@@ -2173,6 +2184,47 @@ def run_sharpness_pro(cam, mode: str, sharp: Optional[str]) -> int:
     return 0
 
 
+def run_zoom_sharp(cam, mode: str, zoom_sharp: Optional[str]) -> int:
+    """Tune Digital Zoom / CIZ / SPICA apgain_DigitalZOOM multiplier in 0x0003000f (PA 0x83A0C5A4)."""
+    if not zoom_sharp:
+        return 0
+    eff_mode = "status" if zoom_sharp == "status" else mode
+    target_key = "stock" if (eff_mode == "restore" or zoom_sharp == "stock") else zoom_sharp
+
+    raw = bytearray(read_aligned(cam, ZOOM_SHARP_000F_PA, 256))
+    m = bytearray(raw)
+    m[0x62:0x6A] = b"\x00" * 8
+    m[0xE8:0xEE] = b"\x00" * 6
+    if hashlib.sha256(m).hexdigest() != ZOOM_SHARP_000F_MSHA:
+        raise SystemExit("ABORT: AV RAM 0x0003000f masked SHA-256 mismatch! Nothing written.")
+
+    cur_spica = unpack_from("<4H", raw, 0x62)
+    cur_norm = unpack_from("<3H", raw, 0xE8)
+    cur_name = next((k for k, (sp, nm, _) in ZOOM_SHARP_PRESETS.items() if cur_spica == sp and cur_norm == nm), "custom")
+    print(
+        f"\nDigital Zoom / SPICA Sharpening (0x0003000f @ PA {ZOOM_SHARP_000F_PA:#010x}): current={cur_name} | "
+        f"SPICA={[hex(x) for x in cur_spica]} Normal={[hex(x) for x in cur_norm]}",
+        flush=True,
+    )
+    if eff_mode == "status":
+        return 0
+    wsp, wnm, wdesc = ZOOM_SHARP_PRESETS[target_key]
+    if eff_mode == "dry-run":
+        print(f"Dry run complete (zoom-sharp): would apply '{target_key}' — {wdesc}. Nothing written.", flush=True)
+        return 0
+
+    raw[0x62:0x6A] = pack("<4H", *wsp)
+    raw[0xE8:0xEE] = pack("<3H", *wnm)
+    for label, start, length in (("0x0003000f(SPICA)", 0x60, 12), ("0x0003000f(Norm)", 0xE8, 8)):
+        chunk = bytes(raw[start : start + length])
+        kv = ZOOM_SHARP_000F_PA - 0x80000000 + 0xC0000000
+        cam.writeMemory(ZOOM_SHARP_000F_PA + start, chunk)
+        if read_aligned(cam, ZOOM_SHARP_000F_PA + start, length) != chunk or read_aligned(cam, kv + start, length) != chunk:
+            raise SystemExit(f"ERROR: {label} readback mismatch!")
+    print(f"SUCCESS (zoom-sharp): applied '{target_key}' — {wdesc}.", flush=True)
+    return 0
+
+
 def run_lut3d(cam, mode: str, lut3d: Optional[str]) -> int:
     """Apply or restore CXD4132 hardware 5x9x9 YCbCr 3D-LUT (0x00030004 @ PA 0x83A0799C) & poke dirty flag."""
     if not lut3d:
@@ -2481,6 +2533,7 @@ def verify_and_run(
     portrait_lut: Optional[str] = None,
     tone_curve: Optional[str] = None,
     bw_leica: Optional[str] = None,
+    zoom_sharp: Optional[str] = None,
 ) -> int:
     rc1 = run_feature_patches(cam, mode, pgd_phys, selected_features)
     rc2 = run_color_pipeline(cam, mode, color_action, color_slot)
@@ -2501,10 +2554,11 @@ def verify_and_run(
     rc17 = run_portrait_lut(cam, mode, portrait_lut)
     rc18 = run_tone_curve(cam, mode, tone_curve)
     rc19 = run_bw_leica(cam, mode, bw_leica)
+    rc20 = run_zoom_sharp(cam, mode, zoom_sharp)
     print_av_cam_summary(cam)
     return (
         rc1 or rc2 or rc3 or rc4 or rc5 or rc6 or rc7 or rc8 or rc9 or rc10
-        or rc11 or rc12 or rc13 or rc14 or rc15 or rc16 or rc17 or rc18 or rc19
+        or rc11 or rc12 or rc13 or rc14 or rc15 or rc16 or rc17 or rc18 or rc19 or rc20
     )
 
 
@@ -2653,6 +2707,11 @@ def main() -> int:
         choices=("on", "stock", "status"),
         help="Apply Leica Monochrom S-curve onto RX1's isolated B&W Base Gamma (pair 4) in volatile AV RAM.",
     )
+    parser.add_argument(
+        "--zoom-sharp",
+        choices=("neutral", "soft", "off", "stock", "status"),
+        help="Reduce/remove extra SPICA & Digital Zoom sharpening (0x0003000f) during 2x-4x crop/CIZ without affecting 1.0x native.",
+    )
     parser.add_argument("--pmca-dir", help="Path to Sony-PMCA-RE repository (or set PMCA_DIR env var).")
     parser.add_argument("--driver", default="libusb", choices=("libusb", "auto", "native"), help="PMCA USB driver (default: libusb).")
     parser.add_argument("--pgd", type=lambda x: int(x, 0), default=DEFAULT_PGD_PHYS, help="im.elf PGD physical address (default: 0x82be2000).")
@@ -2685,7 +2744,7 @@ def main() -> int:
         selected_features, color_action, args.rename_fl, args.date_stamp, args.pp,
         args.aspect, args.high_iso_nr, args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
         args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
-        args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica,
+        args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica, args.zoom_sharp,
     ))
     if not has_any and not args.apc_base:
         raise SystemExit("ERROR: nothing selected.")
@@ -2700,7 +2759,7 @@ def main() -> int:
             args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
             args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
             args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
-            args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica,
+            args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica, args.zoom_sharp,
         )
 
     find_pmca(args.pmca_dir)
@@ -2760,7 +2819,7 @@ def main() -> int:
                 args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
                 args.bracket, args.bracket_order, args.jpeg_quality, args.zebra,
                 args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
-                args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica,
+                args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica, args.zoom_sharp,
             )
         finally:
             auth.stop()

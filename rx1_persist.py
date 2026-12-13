@@ -510,6 +510,8 @@ def run_backup_tune(
     sharpness_pro: Optional[str] = None,
     lut3d: Optional[str] = None,
     portrait_lut: Optional[str] = None,
+    apc_base: Optional[str] = None,
+    zoom_sharp: Optional[str] = None,
 ) -> int:
     """Route A (Backup.bin only, zero nflasha8 touch): persist/restore AWB, tint, rec-limit, NR grain, sharpness, 3D-LUT, & Portrait 2nd 3D-LUT."""
     from pmca.commands.usb import updaterShellCommand
@@ -523,7 +525,7 @@ def run_backup_tune(
             live: Dict[int, bytes] = {}
             targets: Dict[int, bytes] = {}
 
-            any_explicit = any((awb, awb_tint, rec_limit, nr_grain, sharpness_pro, lut3d, portrait_lut))
+            any_explicit = any((awb, awb_tint, rec_limit, nr_grain, sharpness_pro, lut3d, portrait_lut, apc_base, zoom_sharp))
             need_t1 = bool(awb or portrait_lut) or (mode in ("status", "restore") and not any_explicit)
             need_t0 = bool(awb or awb_tint) or (mode in ("status", "restore") and not any_explicit)
             need_rec = bool(rec_limit) or (mode in ("status", "restore") and not any_explicit)
@@ -531,6 +533,8 @@ def run_backup_tune(
             need_sharp = bool(sharpness_pro) or (mode in ("status", "restore") and not any_explicit)
             need_lut = bool(lut3d) or (mode in ("status", "restore") and not any_explicit)
             need_plut = bool(portrait_lut) or (mode in ("status", "restore") and not any_explicit)
+            need_apc = bool(apc_base) or (mode in ("status", "restore") and not any_explicit)
+            need_zsharp = bool(zoom_sharp) or (mode in ("status", "restore") and not any_explicit)
 
             if need_t1:
                 for bkid in BK_TARGET_IDS:
@@ -604,6 +608,30 @@ def run_backup_tune(
                 live[0x00030004] = rb
                 print(f"  Backup.bin 3D-LUT   : {cur_lut_key}", flush=True)
 
+            if need_apc:
+                rb = backend.readBackup(0x0003000C)
+                if len(rb) != 256:
+                    raise SystemExit(f"ABORT: Backup.bin 0x0003000c size {len(rb)} != 256.")
+                mb = bytearray(rb)
+                mb[0x86] = 0
+                mb[0x8B] = 0
+                if sha256_hex(bytes(mb)) != "824a16108d1a3c9bb994db03fe40cb2aed60d857cb8d6ec74bb63eb948a6c9f0":
+                    raise SystemExit("ABORT: Backup.bin 0x0003000c masked SHA-256 mismatch! Nothing written.")
+                live[0x0003000C] = rb
+                print(f"  Backup.bin APC base : V={rb[0x86]} H={rb[0x8B]} (stock=7/7)", flush=True)
+
+            if need_zsharp:
+                rb = backend.readBackup(0x0003000F)
+                if len(rb) != 256:
+                    raise SystemExit(f"ABORT: Backup.bin 0x0003000f size {len(rb)} != 256.")
+                mb = bytearray(rb)
+                mb[0x62:0x6A] = b"\x00" * 8
+                mb[0xE8:0xEE] = b"\x00" * 6
+                if sha256_hex(bytes(mb)) != ram_tool.ZOOM_SHARP_000F_MSHA:
+                    raise SystemExit("ABORT: Backup.bin 0x0003000f masked SHA-256 mismatch! Nothing written.")
+                live[0x0003000F] = rb
+                print(f"  Backup.bin ZoomShrp : SPICA={[hex(x) for x in unpack_from('<4H', rb, 0x62)]} Norm={[hex(x) for x in unpack_from('<3H', rb, 0xE8)]}", flush=True)
+
             if need_plut:
                 rb = backend.readBackup(0x00030006)
                 cur_plut_key, _ = ram_tool.portrait_lut_transform(rb, "stock")
@@ -654,6 +682,20 @@ def run_backup_tune(
             eff_sharp = "stock" if (mode == "restore" and (sharpness_pro or not any_explicit)) else sharpness_pro
             eff_lut = "stock" if (mode == "restore" and (lut3d or not any_explicit)) else lut3d
             eff_plut = "stock" if (mode == "restore" and (portrait_lut or not any_explicit)) else portrait_lut
+            eff_apc = "stock" if (mode == "restore" and (apc_base or not any_explicit)) else apc_base
+            eff_zsharp = "stock" if (mode == "restore" and (zoom_sharp or not any_explicit)) else zoom_sharp
+
+            if eff_zsharp:
+                wsp, wnm, _ = ram_tool.ZOOM_SHARP_PRESETS[eff_zsharp]
+                oz = bytearray(live[0x0003000F])
+                oz[0x62:0x6A] = pack("<4H", *wsp)
+                oz[0xE8:0xEE] = pack("<3H", *wnm)
+                targets[0x0003000F] = bytes(oz)
+
+            if eff_apc:
+                oa = bytearray(live[0x0003000C])
+                oa[0x86] = oa[0x8B] = ram_tool.APC_LEVELS[eff_apc]
+                targets[0x0003000C] = bytes(oa)
 
             if eff_awb or eff_plut:
                 for bkid in BK_TARGET_IDS:
@@ -930,6 +972,8 @@ def main() -> int:
     ap.add_argument("--nr-grain", choices=("film", "subtle", "stock"), help="Route A: persist Luma/Chroma NR split (0x0003001b/10/13) to Backup.bin.")
     ap.add_argument("--sharpness-pro", choices=("clean", "soft", "stock"), help="Route A: persist Anti-Halo Aperture overshoot & ISO coring (0x0003000e/0111) to Backup.bin.")
     ap.add_argument("--lut3d", choices=("rolloff", "modern", "stock"), help="Route A: persist hardware 5x9x9 YCbCr 3D-LUT (0x00030004) to Backup.bin.")
+    ap.add_argument("--apc-base", choices=("off", "organic", "natural", "stock"), help="Route A: persist static-JPEG APC V/H base gain (0x0003000c +0x86/+0x8B; stock 7) to Backup.bin. Hardware effect untested.")
+    ap.add_argument("--zoom-sharp", choices=("neutral", "soft", "off", "stock"), help="Route A: persist Digital Zoom / SPICA sharpening multiplier (0x0003000f) to Backup.bin.")
     ap.add_argument("--portrait-lut", choices=("classic-neg", "gr-neg", "classic-chrome", "stock"), help="Route A: persist Portrait-exclusive 2nd 3D-LUT (0x00030006 + +0x2F1=0x02) to Backup.bin.")
     ap.add_argument("--i-understand-no-button-recovery", action="store_true", help="Required safety acknowledgment for Route C NAND writes.")
 
@@ -955,13 +999,13 @@ def main() -> int:
         mode = "status" if args.status else ("restore" if args.restore else "apply")
         return run_backup_colors_only(mode, args.driver, args.backup_dir)
 
-    if args.awb or args.awb_tint or args.rec_limit or args.nr_grain or args.sharpness_pro or args.lut3d or args.portrait_lut:
+    if args.awb or args.awb_tint or args.rec_limit or args.nr_grain or args.sharpness_pro or args.lut3d or args.portrait_lut or args.apc_base or args.zoom_sharp:
         if args.probe or args.stage or args.verify_and_activate:
             raise SystemExit("ERROR: --awb/--awb-tint/--rec-limit/--nr-grain/--sharpness-pro/--lut3d/--portrait-lut are Route A (Backup.bin only); use --apply, --restore, or --status.")
         mode = "status" if args.status else ("restore" if args.restore else "apply")
         return run_backup_tune(
             mode, args.driver, args.backup_dir, args.awb, args.awb_tint, args.rec_limit,
-            args.nr_grain, args.sharpness_pro, args.lut3d, args.portrait_lut,
+            args.nr_grain, args.sharpness_pro, args.lut3d, args.portrait_lut, args.apc_base, args.zoom_sharp,
         )
 
     if args.status or args.apply:
