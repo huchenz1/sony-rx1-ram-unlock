@@ -2062,6 +2062,61 @@ def run_nr_grain(cam, mode: str, nr_grain: Optional[str]) -> int:
     return 0
 
 
+# RX1 fw 1.00 only. Experimental directional APC adjustment, no flash writes.
+APC_MENU_PA = 0x83A0C664
+APC_MENU_STOCK = bytes.fromhex("00100006000000000010000602000200" + "0204060802040608"*2)
+APC_BASE = bytes.fromhex("80008000800007040600000704060000")
+APC_CODE_SHA = "89b61acec2fead43a08203f997a8b6d3a005b4825d06c5fc80be9ab47fc4cf39"
+
+
+APC_BASE_PA = 0x83a0c324
+APC_LEVELS = {"off": 0, "organic": 1, "natural": 2, "stock": 7}
+
+
+def apc_candidate(name):
+    table = bytearray(APC_BASE)
+    table[6] = table[11] = APC_LEVELS[name]
+    return bytes(table)
+
+
+def run_apc_base(cam, mode, name):
+    def read_both(pa, size):
+        data = read_aligned(cam, pa, size)
+        if len(data) != size or data != read_aligned(cam, pa + 0x40000000, size):
+            raise RuntimeError("APC RAM aliases disagree")
+        return data
+
+    if hashlib.sha256(read_both(0x834ee57c, 800)).hexdigest() != APC_CODE_SHA:
+        raise RuntimeError("Unknown APC firmware")
+    if read_both(APC_MENU_PA, 32) != APC_MENU_STOCK or read_both(0x83a110a4, 1) != b'\0':
+        raise RuntimeError("Unexpected menu or active shared gain table")
+    original = read_both(APC_BASE_PA, 16)
+    current = next((k for k in APC_LEVELS if apc_candidate(k) == original), None)
+    if current is None:
+        raise RuntimeError("Unknown APC base table")
+    print(f"APC directional base: {current}, original={original.hex()}", flush=True)
+    if mode == "status":
+        return 0
+    target = apc_candidate("stock" if mode == "restore" else name)
+    print(f"{mode}: changed offsets {[hex(i) for i in range(16) if original[i]!=target[i]]}", flush=True)
+    if original == target or mode == "dry-run":
+        return 0
+    if mode not in ("apply", "restore") or read_both(APC_BASE_PA, 16) != original:
+        raise RuntimeError("Unexpected action or concurrent table change")
+    try:
+        # One aligned 8-byte transfer. Preserve all intervening bytes.
+        cam.writeMemory(APC_BASE_PA + 4, target[4:12])
+        if read_both(APC_BASE_PA, 16) != target:
+            raise RuntimeError("APC readback mismatch")
+    except BaseException:
+        cam.writeMemory(APC_BASE_PA + 4, original[4:12])
+        if read_both(APC_BASE_PA, 16) != original:
+            raise RuntimeError("APC rollback unverified; power cycle before use")
+        raise
+    print("APC table RAM readback verified. Image effect untested.", flush=True)
+    return 0
+
+
 def run_sharpness_pro(cam, mode: str, sharp: Optional[str]) -> int:
     """Tune Aperture white-halo overshoot clips (0x0003000e) & 11-point ISO coring (0x00030111)."""
     if not sharp:
@@ -2602,7 +2657,15 @@ def main() -> int:
     parser.add_argument("--driver", default="libusb", choices=("libusb", "auto", "native"), help="PMCA USB driver (default: libusb).")
     parser.add_argument("--pgd", type=lambda x: int(x, 0), default=DEFAULT_PGD_PHYS, help="im.elf PGD physical address (default: 0x82be2000).")
     parser.add_argument("--offline", type=Path, help="Run --status or --dry-run offline against an 88 MB RAM dump.")
+    parser.add_argument("--apc-base", choices=tuple(APC_LEVELS),
+                        help="Experimental RAM-only directional gain. base V/H at neutral: off 0, organic 1, natural 2, stock 7.")
     args = parser.parse_args()
+    if args.apc_base:
+        if not any((args.apply, args.restore, args.status, args.dry_run)):
+            parser.error("--apc-base requires an explicit action")
+        allowed = {"apply","restore","status","dry_run","apc_base","driver","pmca_dir","offline"}
+        if any(v != parser.get_default(k) for k,v in vars(args).items() if k not in allowed):
+            parser.error("Run --apc-base alone; other features are automatically disabled")
 
     if args.restore:
         mode = "restore"
@@ -2624,12 +2687,14 @@ def main() -> int:
         args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
         args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica,
     ))
-    if not has_any:
+    if not has_any and not args.apc_base:
         raise SystemExit("ERROR: nothing selected.")
 
     if args.offline:
         if mode not in ("status", "dry-run"):
             raise SystemExit("ERROR: --offline only supports --status and --dry-run.")
+        if args.apc_base:
+            return run_apc_base(OfflineCam(args.offline), mode, args.apc_base)
         return verify_and_run(
             OfflineCam(args.offline), mode, args.pgd, selected_features, color_action, args.color_slot,
             args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
@@ -2688,6 +2753,8 @@ def main() -> int:
         auth.start()
         auth.authenticate()
         try:
+            if args.apc_base:
+                return run_apc_base(SonySenserCamera(device), mode, args.apc_base)
             rc = verify_and_run(
                 SonySenserCamera(device), mode, args.pgd, selected_features, color_action, args.color_slot,
                 args.rename_fl, args.date_stamp, args.pp, args.aspect, args.high_iso_nr,
