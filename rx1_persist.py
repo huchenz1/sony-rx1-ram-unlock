@@ -516,6 +516,7 @@ def run_backup_tune(
     zoom_sharp: Optional[str] = None,
     high_iso_chroma: Optional[str] = None,
     skin_protect: Optional[str] = None,
+    extra_4: bool = False,
 ) -> int:
     """Route A (Backup.bin only, zero nflasha8 touch): persist/restore AWB, tint, rec-limit, NR grain, sharpness, 3D-LUT, & Portrait 2nd 3D-LUT."""
     from pmca.commands.usb import updaterShellCommand
@@ -529,8 +530,8 @@ def run_backup_tune(
             live: Dict[int, bytes] = {}
             targets: Dict[int, bytes] = {}
 
-            any_explicit = any((awb, awb_tint, rec_limit, nr_grain, sharpness_pro, lut3d, portrait_lut, apc_base, zoom_sharp, high_iso_chroma, skin_protect))
-            need_t1 = bool(awb or portrait_lut or high_iso_chroma) or (mode in ("status", "restore") and not any_explicit)
+            any_explicit = any((awb, awb_tint, rec_limit, nr_grain, sharpness_pro, lut3d, portrait_lut, apc_base, zoom_sharp, high_iso_chroma, skin_protect, extra_4))
+            need_t1 = bool(awb or portrait_lut or high_iso_chroma or extra_4) or (mode in ("status", "restore") and not any_explicit)
             need_t0 = bool(awb or awb_tint) or (mode in ("status", "restore") and not any_explicit)
             need_rec = bool(rec_limit) or (mode in ("status", "restore") and not any_explicit)
             need_nr = bool(nr_grain or skin_protect) or (mode in ("status", "restore") and not any_explicit)
@@ -692,6 +693,7 @@ def run_backup_tune(
             eff_zsharp = "stock" if (mode == "restore" and (zoom_sharp or not any_explicit)) else zoom_sharp
             eff_hichroma = "stock" if (mode == "restore" and (high_iso_chroma or not any_explicit)) else high_iso_chroma
             eff_skin = "stock" if (mode == "restore" and (skin_protect or not any_explicit)) else skin_protect
+            eff_extra4 = extra_4 or (mode == "restore" and not any_explicit)
 
             if eff_zsharp:
                 wsp, wnm, _ = ram_tool.ZOOM_SHARP_PRESETS[eff_zsharp]
@@ -705,7 +707,7 @@ def run_backup_tune(
                 oa[0x86] = oa[0x8B] = ram_tool.APC_LEVELS[eff_apc]
                 targets[0x0003000C] = bytes(oa)
 
-            if eff_awb or eff_plut or eff_hichroma:
+            if eff_awb or eff_plut or eff_hichroma or eff_extra4:
                 for bkid in BK_TARGET_IDS:
                     out = bytearray(live[bkid])
                     if eff_awb:
@@ -718,6 +720,18 @@ def run_backup_tune(
                         ws, wl, _ = ram_tool.HIGH_ISO_CHROMA_PRESETS[eff_hichroma]
                         out[0x3D6:0x3D8] = ws
                         out[0x3DC:0x3DE] = wl
+                    if eff_extra4:
+                        for skey, pkey in (("vivid", "vv2-v1"), ("neutral", "in-v1"), ("clear", "sh-v1"), ("deep", "gr-pos")):
+                            sl = ram_tool.COLOR_SLOTS[skey]
+                            if mode == "restore":
+                                out[sl.mtx_off : sl.mtx_off + 18] = sl.stock_mtx
+                                out[sl.hs_still_off : sl.hs_still_off + 24] = sl.stock_hs_still
+                                out[sl.hs_movie_off : sl.hs_movie_off + 24] = sl.stock_hs_movie
+                            else:
+                                pr = ram_tool.COLOR_PRESETS[pkey]
+                                out[sl.mtx_off : sl.mtx_off + 18] = pr.mtx
+                                out[sl.hs_still_off : sl.hs_still_off + 24] = pr.hs_still
+                                out[sl.hs_movie_off : sl.hs_movie_off + 24] = pr.hs_movie
                     targets[bkid] = bytes(out)
 
             if eff_awb or eff_tint:
@@ -1002,6 +1016,7 @@ def main() -> int:
     ap.add_argument("--zoom-sharp", choices=("neutral", "soft", "off", "stock"), help="Route A: persist Digital Zoom / SPICA sharpening multiplier (0x0003000f) to Backup.bin.")
     ap.add_argument("--high-iso-chroma", choices=("vivid", "balanced", "stock"), help="Route A: persist High-ISO Night Chroma Retention (0x00030001/08 +0x3D6/+0x3DC) to Backup.bin.")
     ap.add_argument("--skin-protect", choices=("on", "stock"), help="Route A: persist hardware skin-tone NR protection (nr_sk sk_on in 0x0003001b/13) to Backup.bin.")
+    ap.add_argument("--extra-4", action="store_true", help="Route A: persist 4 extra modern Creative Looks (Vivid->VV2, Neutral->IN, Clear->SH, Deep->GR+) to Backup.bin.")
     ap.add_argument("--portrait-lut", choices=("classic-neg", "gr-neg", "classic-chrome", "stock"), help="Route A: persist Portrait-exclusive 2nd 3D-LUT (0x00030006 + +0x2F1=0x02) to Backup.bin.")
     ap.add_argument("--i-understand-no-button-recovery", action="store_true", help="Required safety acknowledgment for Route C NAND writes.")
 
@@ -1027,13 +1042,13 @@ def main() -> int:
         mode = "status" if args.status else ("restore" if args.restore else "apply")
         return run_backup_colors_only(mode, args.driver, args.backup_dir)
 
-    if args.awb or args.awb_tint or args.rec_limit or args.nr_grain or args.sharpness_pro or args.lut3d or args.portrait_lut or args.apc_base or args.zoom_sharp or args.high_iso_chroma or args.skin_protect:
+    if args.awb or args.awb_tint or args.rec_limit or args.nr_grain or args.sharpness_pro or args.lut3d or args.portrait_lut or args.apc_base or args.zoom_sharp or args.high_iso_chroma or args.skin_protect or args.extra_4:
         if args.probe or args.stage or args.verify_and_activate:
             raise SystemExit("ERROR: --awb/--awb-tint/--rec-limit/--nr-grain/--sharpness-pro/--lut3d/--portrait-lut are Route A (Backup.bin only); use --apply, --restore, or --status.")
         mode = "status" if args.status else ("restore" if args.restore else "apply")
         return run_backup_tune(
             mode, args.driver, args.backup_dir, args.awb, args.awb_tint, args.rec_limit,
-            args.nr_grain, args.sharpness_pro, args.lut3d, args.portrait_lut, args.apc_base, args.zoom_sharp, args.high_iso_chroma, args.skin_protect,
+            args.nr_grain, args.sharpness_pro, args.lut3d, args.portrait_lut, args.apc_base, args.zoom_sharp, args.high_iso_chroma, args.skin_protect, args.extra_4,
         )
 
     if args.status or args.apply:

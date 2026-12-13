@@ -80,10 +80,10 @@ COLOR_TABLES: Tuple[Tuple[str, int, int], ...] = (
     ("0x00030008", 0xC3A08D9C, 0x83A08D9C),
 )
 
-# Exact masked 1536-byte SHA-256 of stock 0x00030001 & 0x00030008 (Sunset/Light/Autumn + AWB 0x3ee..0x3ff + Portrait LUT 0x2f1 + High-ISO Chroma 0x3d6..0x3d7/0x3dc..0x3dd zeroed)
+# Exact masked 1536-byte SHA-256 of stock 0x00030001 & 0x00030008 (all 7 isolated CS slots + AWB 0x3ee..0x3ff + Portrait LUT 0x2f1 + High-ISO Chroma 0x3d6..0x3d7/0x3dc..0x3dd zeroed)
 COLOR_TABLE_MASKED_SHA256: Dict[str, str] = {
-    "0x00030001": "543efc553d07a65dc6082ec0e6e7978a41c81b0fc6714b7840025e9a03273bb4",
-    "0x00030008": "543efc553d07a65dc6082ec0e6e7978a41c81b0fc6714b7840025e9a03273bb4",
+    "0x00030001": "b80a6ab983dee2a75f98faf975a40f604e3b1a98d9648a593a8d4d4e552c3eef",
+    "0x00030008": "b80a6ab983dee2a75f98faf975a40f604e3b1a98d9648a593a8d4d4e552c3eef",
 }
 
 # High-ISO global chroma retention (0x00030001/08 +0x3D6..+0x3D7 Still, +0x3DC..+0x3DD Live View; 0x10 = 1.00x)
@@ -481,15 +481,20 @@ def build_pline_bytes(pts: Tuple[Tuple[int, int, int], ...]) -> bytes:
 # Live Simplified Chinese UI string resource (string_simplifiedchinese.uxc mapped in im.elf)
 UXC_ZH_VA = 0x44498000
 UXC_ZH_PAGES: Dict[int, str] = {
-    0x2000: "cf4a53ce8baee45a0bedc313297c572a1ecd91ede86bee1439aa009c3dfd8aff",
-    0x3000: "557df68e9cfdc8f452083592e6b5e11332eb5589db77132d5b708ae3cc7cd936",
+    0x2000: "426919d23dfc2865186b0a127c4b78ffb1a4e02a9ae3cff6912bf604ea03e231",
+    0x3000: "9c511838964b94b0cdb0f39d2c459b0ff87c2829dc0765aa60d0ef190f4d7943",
 }
 # (label, page_offset, offset_within_page, stock_utf8, patched_utf8)
 UXC_ZH_FL_RENAMES: Tuple[Tuple[str, int, int, bytes, bytes], ...] = (
+    ("Vivid(1) -> VV2",   0x2000, 0x910, "生动".encode("utf-8"), b"VV2\x00\x00\x00"),
+    ("Neutral -> IN",     0x2000, 0x91C, "中性".encode("utf-8"), b"IN\x00\x00\x00\x00"),
+    ("Clear -> SH",       0x2000, 0x928, "清澈".encode("utf-8"), b"SH\x00\x00\x00\x00"),
+    ("Deep -> GR+",       0x2000, 0x934, "深色".encode("utf-8"), b"GR+\x00\x00\x00"),
     ("Light -> FL3",      0x2000, 0x940, "轻淡".encode("utf-8"), b"FL3\x00\x00\x00"),
     ("Sunset(1) -> FL",   0x2000, 0x964, "黄昏".encode("utf-8"), b"FL\x00\x00\x00\x00"),
     ("Autumn(1) -> FL2",  0x2000, 0x970, "红叶".encode("utf-8"), b"FL2\x00\x00\x00"),
     ("Autumn(2) -> FL2",  0x2000, 0x9A4, "红叶".encode("utf-8"), b"FL2\x00\x00\x00"),
+    ("Vivid(CS) -> VV2",  0x3000, 0x340, "生动".encode("utf-8"), b"VV2\x00\x00\x00"),
     ("Sunset(CS) -> FL",  0x3000, 0x364, "黄昏".encode("utf-8"), b"FL\x00\x00\x00\x00"),
 )
 
@@ -666,6 +671,50 @@ COLOR_SLOTS: Dict[str, ColorSlotSpec] = {
         stock_mtx=bytes.fromhex("920565fe0900eaff3805defe2a00b7ff1f04"),
         stock_hs_still=bytes.fromhex("dac0f1b4d6f4d4d80221d63a02f612060806cf0509ee1bf9"),
         stock_hs_movie=bytes.fromhex("eed80cc7d6f2d5d50520da3802f711080f01d9fe09ee1af8"),
+    ),
+    "vivid": ColorSlotSpec(
+        key="vivid",
+        display_name="Vivid / 生动 (Enum 1, isolated)",
+        enum_id=1,
+        mtx_off=0x05A,
+        hs_still_off=0x118,
+        hs_movie_off=0x1C0,
+        stock_mtx=bytes.fromhex("2e05c9fe0900eaff4c05cafe3e002bff9704"),
+        stock_hs_still=bytes.fromhex("d0d8eddddcf2e8da081ad41e04f708030d04d4f60bed08f2"),
+        stock_hs_movie=bytes.fromhex("e6ef0feddbf1e9d80c18d41e05f8070516fedbf20cec07f1"),
+    ),
+    "neutral": ColorSlotSpec(
+        key="neutral",
+        display_name="Neutral / 中性 (Enum 2, isolated)",
+        enum_id=2,
+        mtx_off=0x0EA,
+        hs_still_off=0x480,
+        hs_movie_off=0x4F8,
+        stock_mtx=bytes.fromhex("9402250147006f00310360005500f000bb02"),
+        stock_hs_still=bytes.fromhex("e4c9fed8c9dbd0c80220d61c02fa08040606d6f806f30cf5"),
+        stock_hs_movie=bytes.fromhex("fbe01fe9c9dad1c6041ed61b02fa07050c01e0f307f20cf5"),
+    ),
+    "clear": ColorSlotSpec(
+        key="clear",
+        display_name="Clear / 清澈 (Enum 6, isolated)",
+        enum_id=6,
+        mtx_off=0x424,
+        hs_still_off=0x498,
+        hs_movie_off=0x510,
+        stock_mtx=bytes.fromhex("560579fe3100c2ff380506ff46009bff1f04"),
+        stock_hs_still=bytes.fromhex("ccbed9b7c6dbc9cefd25d63702fa07ff0306d50208f406f4"),
+        stock_hs_movie=bytes.fromhex("e1d5f3cac5d9c9cc0024d93602fb06000901dafd09f406f3"),
+    ),
+    "deep": ColorSlotSpec(
+        key="deep",
+        display_name="Deep / 深色 (Enum 7, isolated)",
+        enum_id=7,
+        mtx_off=0x436,
+        hs_still_off=0x4B0,
+        hs_movie_off=0x528,
+        stock_mtx=bytes.fromhex("ba05d9fd6d00eaff4c05cafe3600abff1f04"),
+        stock_hs_still=bytes.fromhex("ddb4f4b0d3efd6dc0228d63a02fa0d01060cd10008f117f5"),
+        stock_hs_movie=bytes.fromhex("f1cc0fc4d3edd7d90527d93702fb0c030d07daf908f116f4"),
     ),
 }
 
@@ -1087,7 +1136,14 @@ def parse_color_spec(color_action: Optional[str], slot_arg: str) -> Tuple[Option
         return None, {}
     if color_action.strip().lower() == "fl-trio":
         return "map", {"sunset": "fl-v2", "autumn": "fl2-v2", "light": "fl3-v2"}
-    valid_presets = set(COLOR_PRESETS.keys()) | {"restore", "status", "fl-trio"}
+    if color_action.strip().lower() == "extra-4":
+        return "map", {"vivid": "vv2-v1", "neutral": "in-v1", "clear": "sh-v1", "deep": "gr-pos"}
+    if color_action.strip().lower() == "modern-7":
+        return "map", {
+            "sunset": "fl-v2", "autumn": "fl2-v2", "light": "fl3-v2",
+            "vivid": "vv2-v1", "neutral": "in-v1", "clear": "sh-v1", "deep": "gr-pos",
+        }
+    valid_presets = set(COLOR_PRESETS.keys()) | {"restore", "status", "fl-trio", "extra-4", "modern-7"}
     if "=" in color_action:
         slot_map: Dict[str, str] = {}
         for part in color_action.split(","):
@@ -2748,7 +2804,7 @@ def main() -> int:
     parser.add_argument(
         "--color-slot",
         default="autumn",
-        choices=("sunset", "autumn", "light", "both", "all"),
+        choices=("sunset", "autumn", "light", "vivid", "neutral", "clear", "deep", "both", "all"),
         help="Target isolated Creative Style slot for --color (default: autumn; 'all' for status/restore).",
     )
     parser.add_argument(

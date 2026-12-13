@@ -39,7 +39,7 @@ Replaces up to 3 completely isolated Creative Style slots (**Sunset / Autumn Lea
   - **`bw-orange21`** *(offline-verified)* — Orange #21 (57.5% R / 42.5% G / 0.0% B, classic street/portrait contrast)
   - **`bw-yellow8`** *(offline-verified)* — Yellow #8 K2 (34.9% R / 62.9% G / 2.2% B, natural everyday B&W)
   - **`bw-green11`** *(offline-verified)* — Green #11 X1 (17.7% R / 75.4% G / 6.9% B, foliage separation & glowing skin)
-- Plus 4 additional modern Creative Looks (`--color <slot>=in-v1|sh-v1|vv2-v1|gr-pos`, strict row sum `= 1024`): **`in-v1`** (Sony Instant), **`sh-v1`** (Sony Soft Highkey), **`vv2-v1`** (Sony Vivid 2), and **`gr-pos`** (Ricoh GR Positive Film).
+- Plus 4 additional isolated Creative Style slots (`--color extra-4` or `--color modern-7` for all 7 slots at once; also Route A persistable via `rx1_persist.py --extra-4`): **`Vivid` → `VV2`** (`vv2-v1`), **`Neutral` → `IN`** (`in-v1`), **`Clear` → `SH`** (`sh-v1`), and **`Deep` → `GR+`** (`gr-pos`, Ricoh GR Positive Film), with matching Simplified Chinese menu labels in `--rename-fl`!
 
 ### 3. Live In-Camera Menu Renaming (`--rename-fl`, hardware-verified)
 On Simplified Chinese UI (`string_simplifiedchinese.uxc`), dynamically resolves pages `+0x2000` & `+0x3000` via `im.elf` PGD, verifies both 4 KiB masked SHA-256 hashes, and renames **`黄昏` → `FL`**, **`红叶` → `FL2`**, **`轻淡` → `FL3`** live on the camera LCD!
