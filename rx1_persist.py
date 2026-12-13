@@ -418,7 +418,7 @@ def exec_shell(backend, cmd: str) -> str:
 def run_offline_check(nflasha8_path: Path, rename_fl: bool) -> int:
     p = build_cow_payloads(nflasha8_path, rename_fl=rename_fl)
     print("=== OFFLINE CO-W TPZL SELF-CHECK ===")
-    print(f"  Changed ext2 bytes : {len(p['ext2_changes'])} B (39 words{' + 5 UXC strings' if rename_fl else ''})")
+    print(f"  Changed ext2 bytes : {len(p['ext2_changes'])} B (39 words + {len(ram_tool.UXC_ZH_FL_RENAMES) if rename_fl else 0} UXC strings)")
     print(f"  Affected TPZL      : {p['affected']} ({len(p['affected'])} / {p['n_entries']} entries)")
     print(f"  Appended payload   : {p['append_used']:,} B padded to {APPEND_SIZE:,} B @ {APPEND_BASE:#010x}")
     print(f"  stock_toc_128k     : md5={md5_hex(p['stock_toc_128k'])}")
@@ -890,8 +890,13 @@ def run_route_c_live(
             live_slack_md5 = slack_out.split()[0] if slack_out else ""
             live_wbi_md5 = wbi_out.split()[0] if wbi_out else ""
 
+            prev_cow_append_md5s = {"d6184f20b721ea610d6b0a6a87f81e9f"}
             toc_state = "STOCK" if live_toc_md5 == stock_toc_md5 else ("COW_PATCHED" if live_toc_md5 == cow_toc_md5 else "UNKNOWN")
-            slack_state = "EMPTY_FF" if live_slack_md5 == stock_slack_md5 else ("COW_APPENDED" if live_slack_md5 == cow_append_md5 else "UNKNOWN")
+            slack_state = (
+                "EMPTY_FF" if live_slack_md5 == stock_slack_md5
+                else ("COW_APPENDED" if live_slack_md5 == cow_append_md5
+                      else ("PREV_COW_APPENDED" if live_slack_md5 in prev_cow_append_md5s else "UNKNOWN"))
+            )
             wbi_state = "DROPPED_ZERO" if live_wbi_md5 == zero_512_md5 else "ACTIVE_WBI1"
             print(f"  /dev/nflasha8 blk 0 (128K TOC)  : {live_toc_md5} [{toc_state}]", flush=True)
             print(f"  /dev/nflasha8 blk 240..241      : {live_slack_md5} [{slack_state}]", flush=True)
@@ -924,6 +929,18 @@ def run_route_c_live(
 
             if mode == "stage":
                 if live_slack_md5 != cow_append_md5:
+                    if live_toc_md5 != stock_toc_md5:
+                        print("\n[Phase 1 / Step 0] Temporarily restoring stock TOC @ block 0 before upgrading CoW blocks 240..241 ...", flush=True)
+                        backend.writeFile("/ramdsk/stock_toc.bin", io.BytesIO(p["stock_toc_128k"]))
+                        out0 = exec_shell(
+                            backend,
+                            "dd if=/ramdsk/stock_toc.bin of=/dev/nflasha8 bs=131072 seek=0 count=1 2>&1 && sync && "
+                            "dd if=/dev/nflasha8 bs=131072 skip=0 count=1 2>/dev/null | md5sum",
+                        )
+                        print(out0.strip(), flush=True)
+                        if out0.strip().splitlines()[-1].split()[0] != stock_toc_md5:
+                            raise SystemExit("ABORT: temporary stock TOC write failed! Nothing else touched.")
+                        live_toc_md5 = stock_toc_md5
                     print("\n[Phase 1 / Step 1] Writing 256 KiB CoW append payload @ 0x01E00000 ...", flush=True)
                     backend.writeFile("/ramdsk/cow_append.bin", io.BytesIO(p["cow_append_256k"]))
                     out = exec_shell(
