@@ -55,7 +55,7 @@
 | **`--date-stamp ymd \| mdy \| dmy \| off`** | **真机已验证** | 隐藏 **复古日期打印**（`YYYY/MM/DD`、`MM/DD/YYYY`、`DD/MM/YYYY`） | `BK2`（`0x010701BC` / `0x01070040`）+ AV RAM `0x406E`/`0x406F`（`PA 0x83A02A14`）双写同步；机内无菜单开关，关闭请用 `--date-stamp off`。 |
 | **`--pp cine-depth \| film-portrait \| R,G,B,C,M,Y,Sat,Hue`** | *离线已验证* | 隐藏 **专业 Picture Profile 6 轴色彩深度** + 饱和度/色相（`-7..+7`） | 100% 易失 AV RAM（`PA 0x83A026F0`, 8B，锚定 `av-cam.bin` 四虚表）直驱 BIONZ 3D-LUT。 |
 | **`--zebra 70..100+ \| off`** | **真机已验证** | 实时 **硬件斑马纹**（CXD4132 `0xF5045120` bit 20 硅片硬件） | 同步写入 `BK2 0x010701B8` (`ZEBRA`)、`0x010701B9` (`ZEBRA_LEVEL`, `0..7` = `70..100+`)、`0x01070354` (`ZEBRA_OUT_DISP`) + AV RAM `OtherFunctionOn[5]` / `PanelZebra` / `VPH_ZEBRA`。真机 LCD 已成功点亮实时斜向硬件斑马纹（`100+` IRE），随时可通过 `--zebra off` 关闭。 |
-| **`--awb white \| balanced \| ambience \| stock`** 与 **`--awb-tint m1 \| m2 \| m3 \| stock`** | **真机已验证** | **现代索尼自动白平衡 + 底层去绿零点校准**（`white` 白色优先 / `balanced` 均衡 / `ambience` 氛围优先保留 40% 暖光+100% 去绿；`--awb-tint m2` = `+7.2%` 线性去绿） | 易失 AV RAM（`0x00030001`/`0x00030008` `+0x3ee..+0x3ff` + `0x00030000` `+0x1ef/+0x1fb`、`+0x330..+0x337`，不动单机标定 `0x00030002`），对取景、JPEG 与 ARW 同时生效；支持 Route A 永久固化。 |
+| **`--awb white \| balanced \| ambience \| warm \| stock`** 与 **`--awb-tint m1 \| m2 \| m3 \| m2-warm \| stock`** | **真机已验证** | **现代索尼自动白平衡 + 底层去绿与暖光标定**（`white` 白色优先 / `balanced` 均衡 / `ambience` 氛围优先 / `warm` 强暖光保留；`--awb-tint m2` = `+7.2%` 线性去绿，`m2-warm` = `m2` + 5500 K 零偏移到 2856 K 平滑 `~A4` 暖光标定） | 易失 AV RAM（`0x00030001`/`0x00030008` `+0x3ee..+0x3ff` + `0x00030000` `+0x1ef/+0x1fb`、`+0x330..+0x337`，不动单机标定 `0x00030002`），对取景、JPEG 与 ARW 同时生效；支持 Route A 永久固化。 |
 | **`--nr-grain film \| subtle \| stock`** | **真机已验证** | **亮度/色度降噪分离（有机胶片颗粒）**（`film` = 0% 亮度油画涂抹 + 100% 硬件色度降噪，高感呈细腻黑白胶片颗粒、零红绿彩噪） | 易失 AV RAM（`0x0003001b`、`0x00030010 + 0x0C`、`0x00030013`），仅作用于 JPEG（绝不影响 ARW）；支持 Route A 永久固化。 |
 | **`--sharpness-pro clean \| soft \| stock`** | **真机已验证** | **精细锐化去白边 & 高感 Coring**（`clean` 亮/暗边过冲限幅降约 42% + 11 档高 ISO Coring；`soft` 降约 58%） | 易失 AV RAM（`0x0003000e` 过冲限幅曲线 + `0x00030111` 11 档 ISO Coring），仅作用于 JPEG；支持 Route A 永久固化。 |
 | **`--zoom-sharp neutral \| soft \| off \| stock`** | **真机已验证** | **数码变焦 / 清晰影像缩放 / SPICA 额外锐化控制**（`neutral` 1.00× 零额外加锐；`soft` 0.69×–0.56× 柔化去硬边；`off` 0.25×–0.00×；原生 35mm 完全不动） | 易失 AV RAM（`0x0003000f` `PA 0x83A0C5A4` SPICA 与普通变焦 `apgain_DigitalZOOM` 乘数），仅作用于 JPEG；支持 Route A 永久固化。 |
@@ -155,6 +155,17 @@ sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --verify-and-activate --nf
 > **Bootloader 安全警示**：反编译 DSC-RX1 v1.00 `EXBL` `Loader2.bin`（Ver 31.32.00）已证实初代 RX1 **没有任何物理按键组合可强进升级模式**（`boot_is_updater` 只认主板硬件引脚寄存器 `0xF3060000` 和 `/setting/updater/mode`）。执行 `--stage` / `--verify-and-activate` 前务必保证电量 > 50%、USB 连接稳固，风险自负。
 
 ---
+
+## 色彩与画质优化参考来源说明
+
+为了完全透明地说明本项目各项色彩与画质调优的依据：
+
+1. **基于真实第三方/现代机身实测 LUT 数据做数学拟合的**：
+   - **`FL / FL2 / FL3`（`v2`）**：参考 GitHub 开源项目 [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) 里的索尼 **α7 V** 原厂 `ST / FL / FL2 / FL3` 64×64×64 3D-LUT。经反编译 `av-cam.bin:0x3558cc` 确认 RX1 使用与 α7 V 相同的 4 象限 `ZcTaskRGB2YCC` 引擎后，以 RX1 原厂 `Standard` 为基准反演，在 24 色 Macbeth 色卡 + 1200 色域采样点上做 CIEDE2000 最小化联合优化。
+2. **基于 RX1 自身固件逆向 + 现代色彩科学工程建模的** *（并非从其他相机固件二进制提取）*：
+   - **新增 4 套创意外观（`VV2 / IN / SH / GR+`）与肖像独立 3D-LUT（`Classic Negative / GR Negative / Classic Chrome`）**：依据索尼官方对 `VV2 / IN / SH` 的风格定义及富士/理光公认的色彩特征，锚定 RX1 原厂色彩表，在 RX1 硬件 3×3 Q10 矩阵（严守行和 = 1024）、`ZcTaskRGB2YCC` 与 `5×9×9` YCbCr 3D-LUT 空间中数学解析构建。
+   - **全局 `5×9×9` 3D-LUT（`rolloff / modern / modern-v2`）**：参考索尼 S-Cinetone 高光色度滚落原理（`Y=192/256` 平滑退饱和）、现代索尼 A7 IV / A7C II 肤色/天空/植被色彩方向，以及 `modern-v2` 的 `Y=0` 极暗部去偏色纯黑净化。
+   - **自动白平衡（`--awb`、`--awb-tint`）与底层画质 ISP（`--nr-grain`、`--skin-protect`、`--sharpness-pro`、`--zoom-sharp`、`--high-iso-chroma`、`--cnr-edge`）**：100% 逆向自 RX1 自身的 `av-cam.bin` 与 `Backup.bin` (`0x0003xxxx`) 硬件参数表，对照现代索尼 / 徕卡 / 理光的直出画质理念并结合真机实拍目视校准调优。
 
 ## 致谢与许可
 

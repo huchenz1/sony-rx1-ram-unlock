@@ -106,6 +106,7 @@ AWB_TINT_PRESETS: Dict[str, Tuple[Tuple[int, int, int, int], str]] = {
     "m1":    ((18762, 15072, 11565, 25958), "Gentle Magenta (~M1, +4.7% R/B vs G)"),
     "m2":    ((19158, 15391, 11809, 26508), "Modern Sony Clean (~M2, +7.2% R/B vs G — cancels Gen-1 BIONZ green cast)"),
     "m3":    ((19483, 15651, 12010, 26957), "Strong Magenta (~M2.5-M3, +9.4% R/B vs G)"),
+    "m2-warm": ((19158, 15391, 12754, 24122), "M2 Clean + Smooth Warm-Light A4 (5500K daylight 0 shift, 3800K ~A2, 2856K ~A4, constant M2 G-M)"),
 }
 
 # AWB tuning presets: (movie_9b @ +0x3ee..+0x3f6, still_9b @ +0x3f7..+0x3ff, t0_bmax @ +0x1ef/+0x1fb, description)
@@ -133,6 +134,12 @@ AWB_PRESETS: Dict[str, Tuple[bytes, bytes, int, str]] = {
         bytes.fromhex("0198c000385400317e"),
         0x7E,
         "Ambience Priority (A7 III / A7C II style: keeps ~40% cozy warmth below 3400K + 100% green-cast removal)",
+    ),
+    "warm": (
+        bytes.fromhex("004040003440003152"),
+        bytes.fromhex("004040003440003152"),
+        0x54,
+        "True Warm-Ambience AWB (accurate 4600-7000K daylight, bv_interp=0 + scene_pullin=25% keeps rich cozy warmth below 4500K, B_max ~3400K)",
     ),
 }
 
@@ -2951,13 +2958,13 @@ def main() -> int:
     )
     parser.add_argument(
         "--awb",
-        choices=("white", "balanced", "ambience", "stock", "status"),
-        help="Tune Auto White Balance pull-in & green-cast suppression (white, balanced, ambience=Ambience Priority, stock) in volatile AV RAM.",
+        choices=("white", "balanced", "ambience", "warm", "stock", "status"),
+        help="Tune Auto White Balance pull-in & green-cast suppression (white, balanced, ambience, warm=true warm-ambience, stock) in volatile AV RAM.",
     )
     parser.add_argument(
         "--awb-tint",
-        choices=("m1", "m2", "m3", "stock", "status"),
-        help="Calibrate base G-M (Green-Magenta) WB zero-point in 0x00030000 +0x330 (m1=+4.7%%, m2=+7.2%% modern Sony clean, m3=+9.4%%, stock).",
+        choices=("m1", "m2", "m3", "m2-warm", "stock", "status"),
+        help="Calibrate base G-M/warmth WB zero-point in 0x00030000 +0x330 (m1, m2, m3, m2-warm=M2+smooth warm A4, stock).",
     )
     parser.add_argument(
         "--rec-limit",
