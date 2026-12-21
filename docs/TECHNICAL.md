@@ -30,7 +30,7 @@ Sony-PMCA-RE's `senser` USB service mode (`054c:0336`, entered from Mass Storage
   - `0x963c` (`PARAMID_SOFT_SKIN_EFFECT_LEVEL`) — Soft Skin (`AV 0x4057`/`0x406f`)
 - Replacing the `0x957b`/child word in the `.rodata` arrays with a duplicate of slot 0 (`0xa00d` in `fn3`, `0x957a` in `fn4`) removes the conflict edge with zero code changes.
 
-### Feature Breakdown (35 Words across 13 4 KiB Pages)
+### Feature Breakdown (41 Words across 13 4 KiB Pages)
 
 | Feature | Words | `libSysDef.so` Features | `libObj.so` Conflict Pairs | Notes |
 |---|---:|---|---|---|
@@ -38,8 +38,8 @@ Sony-PMCA-RE's `senser` USB service mode (`054c:0336`, entered from Mass Storage
 | **`ciz`** | +6 | `0x39e` (SuperRes), `0x3fd`, `0x3fe`, **`0x402`** (`viewUnified4.so:0x51468` Zoom shortcut precheck!) | `0x9789` | Unlocks Clear Image Zoom `1.0×–2.0×`, Digital Zoom `4×`, and the custom `Zoom` key |
 | **`picture-effect`** | 14 | `0x379` (gate), `0x37b..0x382`, `0x385` (DMM `0x01`), `0x3e8..0x3e9` (DMM `0x11`) | `0x9754` | Multi-frame 3-shot `0x383` (HDR Painting) & `0x384` (Rich-tone Mono) remain strictly stock |
 | **`soft-skin`** | 3 | `0x2de` | `0x963c` | Single-frame JPEG portrait post-processing |
-| **`auto-framing`** | 3 | `0x329` | `0x978b` | Auto Portrait Framing in `RAW+JPEG` |
-| **`date-stamp`** | 3 | `0x3ec` | `0x97ea` | Removes `RAW+JPEG` conflict gate on Retro Date Stamp |
+| **`auto-framing`** | 4 | `0x3f6`, `0x3f8` | `0x9868` | Auto Portrait Framing in `RAW+JPEG` |
+| **`date-stamp`** | 2 | *(none)* | `0x970a` | Removes `RAW+JPEG` conflict gate on Retro Date Stamp |
 
 ---
 
