@@ -1063,7 +1063,7 @@ def main() -> int:
     ap.add_argument("--backup-dir", type=Path, help="Optional directory to save pre-write Backup.bin copies (Route A).")
     ap.add_argument("--backup-colors-only", action="store_true", help="Route A only: persist/restore FL/FL2/FL3 v2 in Backup.bin without touching nflasha8.")
     ap.add_argument("--awb", choices=("white", "balanced", "ambience", "warm", "pro", "pro-warm", "stock"), help="Route A: persist AWB preset (incl. pro/pro-warm clamps, Face AWB & warm polygons) to Backup.bin.")
-    ap.add_argument("--awb-tint", choices=("m1", "m2", "m3", "m2-warm", "stock"), help="Route A: persist base G-M/warmth zero-point tint to Backup.bin (0x00030000 +0x330).")
+    ap.add_argument("--awb-tint", choices=("m1", "m15", "m2", "m3", "m2-warm", "stock"), help="Route A: persist base G-M/warmth zero-point tint to Backup.bin (0x00030000 +0x330).")
     ap.add_argument("--rec-limit", choices=("off", "stock"), help="Route A: persist movie recording time limit (off=13:01:00, stock=00:29:50) to Backup.bin.")
     ap.add_argument("--nr-grain", choices=("film", "subtle", "stock"), help="Route A: persist Luma/Chroma NR split (0x0003001b/10/13) to Backup.bin.")
     ap.add_argument("--sharpness-pro", choices=("clean", "soft", "stock"), help="Route A: persist Anti-Halo Aperture overshoot & ISO coring (0x0003000e/0111) to Backup.bin.")

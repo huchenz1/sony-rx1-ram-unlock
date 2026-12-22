@@ -126,8 +126,9 @@ def awb_t0_extras_for(preset_key: str) -> Tuple[Tuple[int, int], Tuple[bytes, by
 # 0xc3789894 -> 0xc378db78 across all color temperatures (<0.5% R/B color-temp drift) without touching per-unit 0x00030002!
 AWB_TINT_PRESETS: Dict[str, Tuple[Tuple[int, int, int, int], str]] = {
     "stock": ((18040, 14492, 11120, 24960), "Factory RX1 G-M zero-point (0% shift)"),
-    "m1":    ((18762, 15072, 11565, 25958), "Gentle Magenta (~M1, +4.7% R/B vs G)"),
-    "m2":    ((19158, 15391, 11809, 26508), "Modern Sony Clean (~M2, +7.2% R/B vs G — cancels Gen-1 BIONZ green cast)"),
+    "m1":    ((18762, 15072, 11565, 25958), "Gentle Magenta (~M1, +3.8% R/B vs G)"),
+    "m15":   ((18960, 15231, 11687, 26233), "Balanced Magenta (~M1.5, +4.9% R/B vs G — exact midpoint between m1 and m2)"),
+    "m2":    ((19158, 15391, 11809, 26508), "Modern Sony Clean (~M2, +6.0% R/B vs G — cancels Gen-1 BIONZ green cast)"),
     "m3":    ((19483, 15651, 12010, 26957), "Strong Magenta (~M2.5-M3, +9.4% R/B vs G)"),
     "m2-warm": ((20500, 14100, 11565, 25958), "M1 Clean + Tungsten Warmth (5500K daylight 0 shift + M1, 3000K ~+3A warm)"),
 }
@@ -3002,8 +3003,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--awb-tint",
-        choices=("m1", "m2", "m3", "m2-warm", "stock", "status"),
-        help="Calibrate base G-M/warmth WB zero-point in 0x00030000 +0x330 (m1, m2, m3, m2-warm=M2+smooth warm A4, stock).",
+        choices=("m1", "m15", "m2", "m3", "m2-warm", "stock", "status"),
+        help="Calibrate base G-M/warmth WB zero-point in 0x00030000 +0x330 (m1, m15=~M1.5, m2, m3, m2-warm, stock).",
     )
     parser.add_argument(
         "--rec-limit",
