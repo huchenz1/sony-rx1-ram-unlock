@@ -101,9 +101,10 @@ AWB_T0_MASKED_SHA256 = "47588e6f518b005206c0f944b636aae9f799f7835cb4bdee3d5bf796
 AWB_T0_STOCK_CLAMPS = (0x50, 0x30)  # (R_max, B_min) @ +0x1ed/+0x1ee and +0x1f9/+0x1fa
 AWB_T0_STOCK_FACE = (bytes.fromhex("000d2d33"), bytes.fromhex("00061619"))
 AWB_T0_STOCK_POLY01 = ((0x3400, 0x4200), (0x3400, 0x4200), (0x2F00, 0x3400))  # R_max, U1_R, U2_R
-AWB_T0_PRO_CLAMPS = (0x62, 0x28)    # R_max ~9000K, B_min ~10000K (unlocks cool shade/overcast!)
+AWB_T0_PRO_CLAMPS = (0x50, 0x40)      # R_max=0x50 (stock tungsten guard), B_min=0x40 (warm floor -> natural +3A ambience)
+AWB_T0_PRO_WARM_CLAMPS = (0x50, 0x44) # R_max=0x50 (stock tungsten guard), B_min=0x44 (richer warm floor -> ~+4.3A ambience)
 AWB_T0_PRO_FACE = (bytes.fromhex("00061619"), bytes.fromhex("00030b0d"))  # Halved Face AWB blend (keeps indoor ambience on skin)
-AWB_T0_PRO_POLY01 = ((0x3100, 0x3F00), (0x3100, 0x3F00), (0x2C00, 0x3100))  # Trims -768 off-locus wood/yellow/skin false white
+AWB_T0_PRO_POLY01 = AWB_T0_STOCK_POLY01  # Keep Poly 0/1 stock (trimming only upper/magenta edge shifts centroid green)
 
 
 def awb_mask_t0(t0: bytes) -> bytes:
@@ -114,8 +115,10 @@ def awb_mask_t0(t0: bytes) -> bytes:
 
 
 def awb_t0_extras_for(preset_key: str) -> Tuple[Tuple[int, int], Tuple[bytes, bytes], Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]]:
-    if preset_key in ("pro", "pro-warm"):
+    if preset_key == "pro":
         return AWB_T0_PRO_CLAMPS, AWB_T0_PRO_FACE, AWB_T0_PRO_POLY01
+    if preset_key == "pro-warm":
+        return AWB_T0_PRO_WARM_CLAMPS, AWB_T0_PRO_FACE, AWB_T0_PRO_POLY01
     return AWB_T0_STOCK_CLAMPS, AWB_T0_STOCK_FACE, AWB_T0_STOCK_POLY01
 
 # AWB base G-M (Green-Magenta) zero-point calibration in 0x00030000 +0x330..+0x337 (R55_nom, B55_nom, R28_nom, B28_nom).
@@ -126,7 +129,7 @@ AWB_TINT_PRESETS: Dict[str, Tuple[Tuple[int, int, int, int], str]] = {
     "m1":    ((18762, 15072, 11565, 25958), "Gentle Magenta (~M1, +4.7% R/B vs G)"),
     "m2":    ((19158, 15391, 11809, 26508), "Modern Sony Clean (~M2, +7.2% R/B vs G — cancels Gen-1 BIONZ green cast)"),
     "m3":    ((19483, 15651, 12010, 26957), "Strong Magenta (~M2.5-M3, +9.4% R/B vs G)"),
-    "m2-warm": ((19158, 15391, 12754, 24122), "M2 Clean + Smooth Warm-Light A4 (5500K daylight 0 shift, 3800K ~A2, 2856K ~A4, constant M2 G-M)"),
+    "m2-warm": ((20500, 14100, 11565, 25958), "M1 Clean + Tungsten Warmth (5500K daylight 0 shift + M1, 3000K ~+3A warm)"),
 }
 
 # AWB tuning presets: (movie_9b @ +0x3ee..+0x3f6, still_9b @ +0x3f7..+0x3ff, t0_bmax @ +0x1ef/+0x1fb, description)
@@ -150,28 +153,28 @@ AWB_PRESETS: Dict[str, Tuple[bytes, bytes, int, str]] = {
         "Balanced Modern Sony (87.5% indoor pull-in, 2680K-6500K neutral deadband, >60% less green cast, 7900K cool floor)",
     ),
     "ambience": (
-        bytes.fromhex("01983300385400317e"),
-        bytes.fromhex("0198c000385400317e"),
+        bytes.fromhex("019833004a7e003d7e"),
+        bytes.fromhex("0198c0004a7e003d7e"),
         0x7E,
-        "Ambience Priority (A7 III / A7C II style: keeps ~40% cozy warmth below 3400K + 100% green-cast removal)",
+        "Ambience Priority (B_lo=0x4a/B_min=0x3d warm retention + B_hi=B_max=0x7e full daylight/shade + 100% green-cast removal)",
     ),
     "warm": (
-        bytes.fromhex("004040003440003152"),
-        bytes.fromhex("004040003440003152"),
-        0x54,
-        "True Warm-Ambience AWB (accurate 4600-7000K daylight, bv_interp=0 + scene_pullin=25% keeps rich cozy warmth below 4500K, B_max ~3400K)",
+        bytes.fromhex("007070004b7e00407e"),
+        bytes.fromhex("007070004b7e00407e"),
+        0x7E,
+        "Warm-Ambience AWB (true B-polarity: B_lo=0x4b/B_min=0x40 keeps natural indoor warmth, B_hi=B_max=0x7e 100% exact daylight/shade)",
     ),
     "pro": (
-        bytes.fromhex("00828200283b002854"),
-        bytes.fromhex("00828200283b002854"),
-        0x54,
-        "Pro Modern AWB — Balanced Natural (100% exact 5250-9000K daylight/shade via R_max=0x62+B_lo=0x28, 51% warm pull-in <5250K, halved Face AWB, tightened Poly 0/1)",
+        bytes.fromhex("007070004b7e00407e"),
+        bytes.fromhex("007070004b7e00407e"),
+        0x7E,
+        "Pro Modern AWB — Natural Ambience (+3A warm indoor via B_lo=0x4b/B_min=0x40, 0A exact daylight/shade via B_hi=B_max=0x7e, halved Face AWB)",
     ),
     "pro-warm": (
-        bytes.fromhex("00606000283a00284e"),
-        bytes.fromhex("00606000283a00284e"),
-        0x4E,
-        "Pro Modern AWB — Rich Ambience (100% exact 5350-9000K daylight/shade via R_max=0x62+B_lo=0x28, 37.5% warm pull-in <5350K, halved Face AWB, tightened Poly 0/1)",
+        bytes.fromhex("005050004e7e00447e"),
+        bytes.fromhex("005050004e7e00447e"),
+        0x7E,
+        "Pro Modern AWB — Rich Ambience (+4.3A warm indoor via B_lo=0x4e/B_min=0x44, 0A exact daylight/shade via B_hi=B_max=0x7e, halved Face AWB)",
     ),
 }
 
