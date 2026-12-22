@@ -93,10 +93,30 @@ HIGH_ISO_CHROMA_PRESETS: Dict[str, Tuple[bytes, bytes, str]] = {
     "vivid":    (bytes([0x10, 0x0F]), bytes([0x10, 0x0F]), "Modern BIONZ XR Night Color (100%/93.75% saturation — prevents gray high-ISO night shots)"),
 }
 
-# Master AWB parameter table 0x00030000 (1536B @ PA 0x83A06A9C; +0x1ef/+0x1fb B_max clamp, +0x330..+0x337 nominal 5500K/2856K refs)
+# Master AWB parameter table 0x00030000 (1536B @ PA 0x83A06A9C):
+# Masked regions: Poly 0/1 upper (+0x40/+0x60/+0x80), Face AWB (+0x1b4/+0x1bc), final clamps (+0x1ed/+0x1f9), 5500K/2856K refs (+0x330).
 AWB_T0_PA = 0x83A06A9C
 AWB_T0_VA = 0xC3A06A9C
-AWB_T0_MASKED_SHA256 = "a5ed50f072328012c6cb4da45ce779f8726937defc2549d854410f8fdd961fcb"
+AWB_T0_MASKED_SHA256 = "47588e6f518b005206c0f944b636aae9f799f7835cb4bdee3d5bf796c38fd15d"
+AWB_T0_STOCK_CLAMPS = (0x50, 0x30)  # (R_max, B_min) @ +0x1ed/+0x1ee and +0x1f9/+0x1fa
+AWB_T0_STOCK_FACE = (bytes.fromhex("000d2d33"), bytes.fromhex("00061619"))
+AWB_T0_STOCK_POLY01 = ((0x3400, 0x4200), (0x3400, 0x4200), (0x2F00, 0x3400))  # R_max, U1_R, U2_R
+AWB_T0_PRO_CLAMPS = (0x62, 0x28)    # R_max ~9000K, B_min ~10000K (unlocks cool shade/overcast!)
+AWB_T0_PRO_FACE = (bytes.fromhex("00061619"), bytes.fromhex("00030b0d"))  # Halved Face AWB blend (keeps indoor ambience on skin)
+AWB_T0_PRO_POLY01 = ((0x3100, 0x3F00), (0x3100, 0x3F00), (0x2C00, 0x3100))  # Trims -768 off-locus wood/yellow/skin false white
+
+
+def awb_mask_t0(t0: bytes) -> bytes:
+    m = bytearray(t0)
+    for s, ln in ((0x40, 4), (0x60, 4), (0x80, 4), (0x1B4, 4), (0x1BC, 4), (0x1ED, 3), (0x1F9, 3), (0x330, 8)):
+        m[s : s + ln] = b"\x00" * ln
+    return bytes(m)
+
+
+def awb_t0_extras_for(preset_key: str) -> Tuple[Tuple[int, int], Tuple[bytes, bytes], Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]]:
+    if preset_key in ("pro", "pro-warm"):
+        return AWB_T0_PRO_CLAMPS, AWB_T0_PRO_FACE, AWB_T0_PRO_POLY01
+    return AWB_T0_STOCK_CLAMPS, AWB_T0_STOCK_FACE, AWB_T0_STOCK_POLY01
 
 # AWB base G-M (Green-Magenta) zero-point calibration in 0x00030000 +0x330..+0x337 (R55_nom, B55_nom, R28_nom, B28_nom).
 # Scaling all 4 nominal reference points uniformly by k linearly boosts R_gain & B_gain by ~k relative to G_gain in
@@ -140,6 +160,18 @@ AWB_PRESETS: Dict[str, Tuple[bytes, bytes, int, str]] = {
         bytes.fromhex("004040003440003152"),
         0x54,
         "True Warm-Ambience AWB (accurate 4600-7000K daylight, bv_interp=0 + scene_pullin=25% keeps rich cozy warmth below 4500K, B_max ~3400K)",
+    ),
+    "pro": (
+        bytes.fromhex("00828200283b002854"),
+        bytes.fromhex("00828200283b002854"),
+        0x54,
+        "Pro Modern AWB — Balanced Natural (100% exact 5250-9000K daylight/shade via R_max=0x62+B_lo=0x28, 51% warm pull-in <5250K, halved Face AWB, tightened Poly 0/1)",
+    ),
+    "pro-warm": (
+        bytes.fromhex("00606000283a00284e"),
+        bytes.fromhex("00606000283a00284e"),
+        0x4E,
+        "Pro Modern AWB — Rich Ambience (100% exact 5350-9000K daylight/shade via R_max=0x62+B_lo=0x28, 37.5% warm pull-in <5350K, halved Face AWB, tightened Poly 0/1)",
     ),
 }
 
@@ -1947,21 +1979,19 @@ def run_awb(cam, mode: str, awb: Optional[str], awb_tint: Optional[str] = None) 
             raise SystemExit(f"ABORT: AV RAM {tbl_name} @ PA {tbl_pa:#010x} masked SHA-256 mismatch! Nothing written.")
         t1_tables[tbl_name] = raw
 
-    # Verify 0x00030000 masked SHA-256 (+0x1ef, +0x1fb, +0x330..+0x337)
+    # Verify 0x00030000 masked SHA-256
     t0 = bytearray(read_aligned(cam, AWB_T0_PA, COLOR_TABLE_SIZE))
-    t0_masked = bytearray(t0)
-    t0_masked[0x1EF] = 0
-    t0_masked[0x1FB] = 0
-    t0_masked[0x330:0x338] = b"\x00" * 8
-    if hashlib.sha256(t0_masked).hexdigest() != AWB_T0_MASKED_SHA256:
+    if hashlib.sha256(awb_mask_t0(t0)).hexdigest() != AWB_T0_MASKED_SHA256:
         raise SystemExit(f"ABORT: AV RAM 0x00030000 @ PA {AWB_T0_PA:#010x} masked SHA-256 mismatch! Nothing written.")
 
     cur_mov = bytes(t1_tables["0x00030001"][0x3EE:0x3F7])
     cur_stl = bytes(t1_tables["0x00030001"][0x3F7:0x400])
     cur_bmax = t0[0x1FB]
+    cur_rmax, cur_bmin = t0[0x1F9], t0[0x1FA]
     cur_name = "custom"
     for k, (pm, ps, pb, _desc) in AWB_PRESETS.items():
-        if cur_mov == pm and cur_stl == ps and cur_bmax == pb:
+        (er, eb), _, _ = awb_t0_extras_for(k)
+        if cur_mov == pm and cur_stl == ps and cur_bmax == pb and cur_rmax == er and cur_bmin == eb:
             cur_name = k
             break
 
@@ -1974,7 +2004,7 @@ def run_awb(cam, mode: str, awb: Optional[str], awb_tint: Optional[str] = None) 
 
     print(
         f"\nAuto White Balance (AWB): pullin={cur_name} | "
-        f"still(+0x3f7)={cur_stl.hex()} movie(+0x3ee)={cur_mov.hex()} B_max(+0x1fb)={cur_bmax:#04x}\n"
+        f"still(+0x3f7)={cur_stl.hex()} R_max={cur_rmax:#04x} B_min={cur_bmin:#04x} B_max={cur_bmax:#04x}\n"
         f"  Base G-M tint (0x00030000 +0x330): current={cur_tint} | nom55/28={cur_nom}",
         flush=True,
     )
@@ -2014,9 +2044,15 @@ def run_awb(cam, mode: str, awb: Optional[str], awb_tint: Optional[str] = None) 
             if read_aligned(cam, tbl_pa + 0x3EC, len(chunk)) != chunk or read_aligned(cam, tbl_va + 0x3EC, len(chunk)) != chunk:
                 raise SystemExit(f"ERROR: AWB readback mismatch in {tbl_name}!")
 
-        t0[0x1EF] = want_bmax
-        t0[0x1FB] = want_bmax
-        for w_off in (0x1EC, 0x1F8):
+        (want_rmax, want_bmin), (want_face1, want_face2), (want_p_rmax, want_p_u1, want_p_u2) = awb_t0_extras_for(target_key)
+        t0[0x40:0x44] = pack("<2H", *want_p_rmax)
+        t0[0x60:0x64] = pack("<2H", *want_p_u1)
+        t0[0x80:0x84] = pack("<2H", *want_p_u2)
+        t0[0x1B4:0x1B8] = want_face1
+        t0[0x1BC:0x1C0] = want_face2
+        t0[0x1ED:0x1F0] = bytes([want_rmax, want_bmin, want_bmax])
+        t0[0x1F9:0x1FC] = bytes([want_rmax, want_bmin, want_bmax])
+        for w_off in (0x40, 0x60, 0x80, 0x1B4, 0x1BC, 0x1EC, 0x1F8):
             w = bytes(t0[w_off : w_off + 4])
             cam.writeMemory(AWB_T0_PA + w_off, w)
             if read_aligned(cam, AWB_T0_PA + w_off, 4) != w or read_aligned(cam, AWB_T0_VA + w_off, 4) != w:
@@ -2958,8 +2994,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--awb",
-        choices=("white", "balanced", "ambience", "warm", "stock", "status"),
-        help="Tune Auto White Balance pull-in & green-cast suppression (white, balanced, ambience, warm=true warm-ambience, stock) in volatile AV RAM.",
+        choices=("white", "balanced", "ambience", "warm", "pro", "pro-warm", "stock", "status"),
+        help="Tune Auto White Balance pull-in, clamps, Face AWB & warm polygons in AV RAM (pro, pro-warm, white, balanced, ambience, warm, stock).",
     )
     parser.add_argument(
         "--awb-tint",

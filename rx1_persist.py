@@ -565,11 +565,7 @@ def run_backup_tune(
                 raw0 = backend.readBackup(0x00030000)
                 if len(raw0) != 1536:
                     raise SystemExit(f"ABORT: Backup.bin 0x00030000 size {len(raw0)} != 1536.")
-                m0 = bytearray(raw0)
-                m0[0x1EF] = 0
-                m0[0x1FB] = 0
-                m0[0x330:0x338] = b"\x00" * 8
-                if sha256_hex(bytes(m0)) != ram_tool.AWB_T0_MASKED_SHA256:
+                if sha256_hex(ram_tool.awb_mask_t0(raw0)) != ram_tool.AWB_T0_MASKED_SHA256:
                     raise SystemExit("ABORT: Backup.bin 0x00030000 masked SHA-256 mismatch! Nothing written.")
                 live[0x00030000] = raw0
 
@@ -761,8 +757,14 @@ def run_backup_tune(
                 out0 = bytearray(live[0x00030000])
                 if eff_awb:
                     want_bmax = ram_tool.AWB_PRESETS[eff_awb][2]
-                    out0[0x1EF] = want_bmax
-                    out0[0x1FB] = want_bmax
+                    (want_rmax, want_bmin), (want_f1, want_f2), (want_pr, want_pu1, want_pu2) = ram_tool.awb_t0_extras_for(eff_awb)
+                    out0[0x40:0x44] = pack("<2H", *want_pr)
+                    out0[0x60:0x64] = pack("<2H", *want_pu1)
+                    out0[0x80:0x84] = pack("<2H", *want_pu2)
+                    out0[0x1B4:0x1B8] = want_f1
+                    out0[0x1BC:0x1C0] = want_f2
+                    out0[0x1ED:0x1F0] = bytes([want_rmax, want_bmin, want_bmax])
+                    out0[0x1F9:0x1FC] = bytes([want_rmax, want_bmin, want_bmax])
                 if eff_tint:
                     want_nom = ram_tool.AWB_TINT_PRESETS[eff_tint][0]
                     pack_into("<4H", out0, 0x330, *want_nom)
@@ -1060,7 +1062,7 @@ def main() -> int:
     ap.add_argument("--dump-bootloader", type=Path, help="Optional directory to dump OneNAND EXBL bootloader during --probe.")
     ap.add_argument("--backup-dir", type=Path, help="Optional directory to save pre-write Backup.bin copies (Route A).")
     ap.add_argument("--backup-colors-only", action="store_true", help="Route A only: persist/restore FL/FL2/FL3 v2 in Backup.bin without touching nflasha8.")
-    ap.add_argument("--awb", choices=("white", "balanced", "ambience", "warm", "stock"), help="Route A: persist AWB pull-in preset to Backup.bin (0x00030001/08 + 0x00030000).")
+    ap.add_argument("--awb", choices=("white", "balanced", "ambience", "warm", "pro", "pro-warm", "stock"), help="Route A: persist AWB preset (incl. pro/pro-warm clamps, Face AWB & warm polygons) to Backup.bin.")
     ap.add_argument("--awb-tint", choices=("m1", "m2", "m3", "m2-warm", "stock"), help="Route A: persist base G-M/warmth zero-point tint to Backup.bin (0x00030000 +0x330).")
     ap.add_argument("--rec-limit", choices=("off", "stock"), help="Route A: persist movie recording time limit (off=13:01:00, stock=00:29:50) to Backup.bin.")
     ap.add_argument("--nr-grain", choices=("film", "subtle", "stock"), help="Route A: persist Luma/Chroma NR split (0x0003001b/10/13) to Backup.bin.")
