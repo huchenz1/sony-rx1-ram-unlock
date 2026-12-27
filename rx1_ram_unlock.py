@@ -166,16 +166,16 @@ AWB_PRESETS: Dict[str, Tuple[bytes, bytes, int, str]] = {
         "Warm-Ambience AWB (true B-polarity: B_lo=0x4b/B_min=0x40 keeps natural indoor warmth, B_hi=B_max=0x7e 100% exact daylight/shade)",
     ),
     "pro": (
-        bytes.fromhex("007070004b7e00407e"),
-        bytes.fromhex("007070004b7e00407e"),
-        0x7E,
-        "Pro Modern AWB — Natural Ambience (+3A warm indoor via B_lo=0x4b/B_min=0x40, 0A exact daylight/shade via B_hi=B_max=0x7e, halved Face AWB)",
+        bytes.fromhex("007070004b60004066"),
+        bytes.fromhex("007070004b60004066"),
+        0x66,
+        "Pro Modern AWB — Natural Ambience (+3A warm indoor via B_lo=0x4b/B_min=0x40, 0A daylight + Blue-Sky Guard B_hi=0x60/B_max=0x66, halved Face AWB)",
     ),
     "pro-warm": (
-        bytes.fromhex("005050004e7e00447e"),
-        bytes.fromhex("005050004e7e00447e"),
-        0x7E,
-        "Pro Modern AWB — Rich Ambience (+4.3A warm indoor via B_lo=0x4e/B_min=0x44, 0A exact daylight/shade via B_hi=B_max=0x7e, halved Face AWB)",
+        bytes.fromhex("005050004e60004466"),
+        bytes.fromhex("005050004e60004466"),
+        0x66,
+        "Pro Modern AWB — Rich Ambience (+4.3A warm indoor via B_lo=0x4e/B_min=0x44, 0A daylight + Blue-Sky Guard B_hi=0x60/B_max=0x66, halved Face AWB)",
     ),
 }
 
