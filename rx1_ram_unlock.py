@@ -379,11 +379,17 @@ PORTRAIT_LUT_PRESETS: Dict[str, Tuple[str, Optional[str], int, str]] = {
         0x00,
         "Factory Portrait (shares 0x00030004 LUT #0, +0x2F1=0x00)",
     ),
-    "classic-neg": (
+    "classic-neg-v1": (
         "66e5a318233db957508d8a38d1fc89948e6a9e7222a2aa5c08d75dacb8185be5",
         "eNq9k11LwzAUhs/M0vUjDR2kLGzduulgzDm88Mab4f//F4KX3hRU6ke6muykdhSK7EMfKH16Ql6SnBTgP1C1bNuHjgsszxK4R+fcgX8HPWWyU0lACQohVY3YSnFUoFN3mTZy2gL7FhkiHDyEm9GytPOK4h3lszCVPM9f9cOAcdcPNCBkMkkNK2Q5n+6Y3UBsEAmAbwj3V6i/Xca0iDgaSykpjIci4hpvvbh/2Bh+3X5m349Zs3IAP7f5S9npSiUoH0plhzelrIU2VlhUK2xtSuiZQ36RVnhVCYxQ4vS6KE8oW0J6uyEdmHsQcXOkPJgMupiXrqaxD2/P6RxFCEDRTdmJafb1TPjQj40MXGD6Ui0vIwah9OF2kRK4GPK7q/WoA2QUbE7+g74BqZ1Tjw==",
         0x02,
-        "Fuji Classic Negative (cyan-green shadows + warm peach highlights + muted cyan-teal skies + deep pine greens)",
+        "Fuji Classic Negative v1 (legacy analytic model)",
+    ),
+    "classic-neg": (
+        "de6c50f352ae40ccef829bf2bd5af3bfa318bf638f743e94ea1c9e0eca62b2fe",
+        "eNqlVNtW20YUnatmdJcs37kkkOC2pKTmofz/I32DlYeupgXaBaYOTrCNZEuy5tIj8gndL3PWjPbW2XPOGWutRQjh1BoIrBWZMRBZgzEEBhmN+WugFfbbT4hSyMMIO5Jg6mEsosST3MXx4vHxce7Tlmu0NYk1WjUNqhKj6qoskRVGlcVLbhE2ui6LEukYW00aLFFB/SiKe32niMbDFgMq9x5bDIjRoEZ0Y9VO2YZUW6JqZRXN81AbTIioilBb6geRbXzE+8B26Xb4HelL9/vqr/Kimu0qleeQlnJcB8k2v27s0MNmV5phwLy39XbTHUayvN0WejhMvPVN1LKzQH8eRGkae+7qsSxWSq3X6y+qnC+/PT0tnsAywxjpJaTKCCbra62sQ8nur0ulqEvN/O7SdT0PqeXtZeG7dW03N79Vjd2s16un66rJn+fzxeJ+++3h71vAP4Rg0EPYY7QNEX+hjNF2TxHOOULUaEoZRYJYC4WqlnmRS6Srr7PF89Kjzvr+9mHe8R3ZfX+yP+4JTzqcEhBMIl86DLGXKMsiTyCsg2y01/OrXR1AIdH27mbuOGS7vr/+s2d2L/PPV1e/78v05gowOfSSg6MPv/w0OTzcH/QSISifTk/f7/sep1PAz71YsvPz8x96ttnZo4/HMVo859v+kG3+vbmbZ6vZ3R+frj/dJvlyMZ/dzxYJD0ImHLD5I9A/vHvbiaavmHSyM1hODlOUnoFgEnCen07PAjBZNwau7cvTyg3yalvkRRFJ5uDX+/G5F4UBwO/uHx2Mx3Ess9H+aG+QsqPOYNQbdeibSdrJoiTIOosGgIzShnOKGInCjFIuwyjujCn34zRJsq4IO70BoI9bfRgA97U21vAAmg8h3Sj8GjSihLGAo6FTwVUTypSnHUQoYdAOkiI4hU4WzBFcaMVlq4OhfhLoBGsjXEy5QPWu9DF1pMrls4cI7AzDTQj/iIxeVY6RgSAU1SXzfZ/jOsCI+owCO27TaJDGNQU7Fd5hqA/FJd4gl2CYSuqQkmAj0ANUGOnAdyk35fHJOBP1okBJGrqkKSoahuDDob5HKPTfpjJbMMP514os2gTlsqkeuJADufLdmXBJF3Vcf+/jdNJnuaDDaT+VuK7RYCBDeFo4C3AQcSRgQsEyrWtFYnDM6h11T0HZ3Snv3QWlQaCc4eSi2+sl6CCaXPT7mbQsOf61EwXYOmH3NMCxZ2WUjoIo8JEbdwfo/+I/sE2+LA==",
+        0x02,
+        "Fuji Classic Negative v2 (fitted to abpy/FujifilmCameraProfiles classic_neg vs Provia sRGB .cube, zero gray-axis chroma cast)",
     ),
     "gr-neg": (
         "e1519af7d4f123befabc0264cc7e3bea2848ede6d56c3ce80ab39e673ace23c8",
@@ -391,11 +397,17 @@ PORTRAIT_LUT_PRESETS: Dict[str, Tuple[str, Optional[str], int, str]] = {
         0x02,
         "Ricoh GR Negative Film (cool-neutral shadows + muted olive foliage + crisp cool skies + soft warm skin)",
     ),
-    "classic-chrome": (
+    "classic-chrome-v1": (
         "fae3de1a098cd4af0ed3ad040136f4bfe59c6f38dcaa303f00dac3dbff844da6",
         "eNrdk89rgzAYhl+rrkZjUIg09JftVihtV3bYZZey//+/2M67dIyR0RW3fImOYQ+DFTz0geCTT3zRvAh0QXUiP3yeyGUEdkJ4zsP9Rhh6rcBDsz90FZjXqNQhwBjLzBI2uaprqaq6hA870Vq/msXBRRQnBkg1npbExrFazCzzWxSEHAMxkf5+Q7OPODcii2yilAoxGcpMGNh2+fC4I/78/H19fdq3J/9pNETVCjw2gceuAvOU0SG/qVoETUygTkgCz+sHJL737OTLTOwtE6gZMkFHKpLpIHB55WZWxHh/KRdOpIQTU4oVKns9lzHygmQQgV8Bq+uMI1Ux7palj95Q3N9sRx78UbI7+w/6BmLPTGM=",
         0x02,
-        "Fuji Classic Chrome (documentary desaturated blues/greens + warm highlight roll-off + restrained reds)",
+        "Fuji Classic Chrome v1 (legacy analytic model)",
+    ),
+    "classic-chrome": (
+        "354f2ea99027d7936c0a16de7779c40c81ac91f238d769727dffdd2d3aeaabab",
+        "eNqlVMty4zYQHLwJkBRFWba0sXcP2Up5yznlEP//OXvz0Zt4H0nFjuW1KVGkiHdGzieki2R1gcBgZrqBnF9B5jmlhEQtcorxyFlOwUcfskwpBLA+FylF71wiZcrB25DAxOTt5BMt/aTKkhKBc1KCDGQRQog5g2qDsy5GyDz6aXSRkDrjkA2EqhzddCS4xTjYSDkk/9Q5ooT0w6Kk2dYyOx8oAFduP1qKAfPQ7UbGWJP95ChjvMEkvGRczmPwCZhQ8+htJELP2p4AEK5MfUii2B+23W6XQiSSCH7A7EIpjbtHstbC9Lcp2VMlkWDyWiq9u00NZVwX/ac5oRQjp3sXp/146LqHafd987DZPD4CkZoxmp4ATMEZ2d1kaJFMf3zM3CgWnu8+SiE4OCRW8uhs//tvPtrDbrvd3CTbPT0gvgzf//r6+e7u7itgzsfXkP8gaoK7IwEGQCkwBvQ4ApIe5yW3syFS7N2+GybPCTs8b7aDxCV81hjO9DEI4DNQBEZQPVbFKOc041cWpZKJY+bgvRsB5ZnGftTUTdunh7+7gvKw377siipOQ0IxaKVwdQaWrFCCZ6KCl7qQenmiptXFqi60CpOpVAYXraPJjkPf74wf90e8NGgvNJW3lIqp0EVpsG/lWdmUdGyXbz+8/3Bartqzdyfnq5It6nYtm5qKXmoNmGGIobPOOwtFf7RqDKrhWIWSUs54Uc0axEyVdTOfG2OUlnXbGH0pFOimnq1/YkBECYvF0mMw8Oh6IRhIZZoFY0JXVdWeM152z23bnql68XhUZ/XaQnS2fiU5ieroCBJjlASdQZ1x2BlG0Uoed6BAXOnRuHh4MNsqJHcYRovd6rebf5qSNSgP6pkpegdNDIlUjAuBfkfluJQi8sfjDw4X4rEBykmY6DPKPQwoxksz9befvnx7WDTdt5vPf65Pz/D0caqJj5wXildk9KyojKzC96HmktfCvR1mXLAW3pwPM8Zp8sP5fhaGYfeyud+TbPf9tns51C7lOFWzqsZqyBKPC5YMoj1Ygk2AX8xg2RqV+1n0ulozpuew1OWaXmliB8PXF4pm77xcGSJ8JFxUvDBTUmU1A5AatQckc7wpoLwCuMDbpPjxmhSLAvgPl9emKCS8ay6va2NkVifvfzWciKyq0yvghYZi1r4xVWNg7JYr+L/4F/A08Ds=",
+        0x02,
+        "Fuji Classic Chrome v2 (fitted to abpy/FujifilmCameraProfiles classic_chrome vs Provia sRGB .cube, zero gray-axis chroma cast)",
     ),
 }
 
@@ -900,6 +912,30 @@ COLOR_PRESETS: Dict[str, ColorPresetSpec] = {
         hs_movie=bytes.fromhex("d5c9eaccdeeeece2021bd624000000000406dafa00000000"),
         camera_tips="Recommended in-slot tweaks: Contrast +1 (Leica curve), Sharpness 0, DRO Lv2.",
     ),
+    "in-v2": ColorPresetSpec(
+        key="in-v2",
+        description="Sony a7 V IN (Instant) v2 — quantitatively fitted via CIEDE2000 to 751K/sony-look-bridge IN.cube (CC24 chroma-ΔE2000 11.67->5.77, row sums = 1024).",
+        mtx=pack("<9h", 1587, -562, -1, 58, 998, -32, -10, 61, 973),
+        hs_still=bytes.fromhex("1408cca1dfe3b3b8021bd61402fa0b040406dafa09f108f3"),
+        hs_movie=bytes.fromhex("1408cca1dfe3b3b8021bd61402fa0b040406dafa09f108f3"),
+        camera_tips="Recommended in-slot tweaks: Contrast -1 (Classic Neg curve), Sharpness -1, DRO Lv3.",
+    ),
+    "sh-v2": ColorPresetSpec(
+        key="sh-v2",
+        description="Sony a7 V SH (Soft Highkey) v2 — quantitatively fitted via CIEDE2000 to 751K/sony-look-bridge SH.cube (CC24 chroma-ΔE2000 9.22->5.79, row sums = 1024).",
+        mtx=pack("<9h", 1578, -547, -7, 43, 1210, -229, 22, 45, 957),
+        hs_still=bytes.fromhex("dcf6afa1d9dad4c1021bd61402fa0b040406dafa09f108f3"),
+        hs_movie=bytes.fromhex("dcf6afa1d9dad4c1021bd61402fa0b040406dafa09f108f3"),
+        camera_tips="Recommended in-slot tweaks: Exposure Comp +0.7 EV, Contrast -2 (Portra curve), DRO Lv4.",
+    ),
+    "vv2-v2": ColorPresetSpec(
+        key="vv2-v2",
+        description="Sony a7 V VV2 (Vivid 2) v2 — quantitatively fitted via CIEDE2000 to 751K/sony-look-bridge VV2.cube (CC24 chroma-ΔE2000 6.72->4.35, row sums = 1024).",
+        mtx=pack("<9h", 1519, -374, -121, -72, 1325, -229, -4, -2, 1030),
+        hs_still=bytes.fromhex("effcfcc5e7e1ccc6021bd61402fa0b040406dafa09f108f3"),
+        hs_movie=bytes.fromhex("effcfcc5e7e1ccc6021bd61402fa0b040406dafa09f108f3"),
+        camera_tips="Recommended in-slot tweaks: Contrast +1 (Leica curve), Sharpness 0, DRO Lv2.",
+    ),
     "gr-pos": ColorPresetSpec(
         key="gr-pos",
         description="Ricoh GR Positive Film look: deep cobalt blues, rich caramel reds/oranges, restrained olive greens (row sums = 1024).",
@@ -1206,11 +1242,11 @@ def parse_color_spec(color_action: Optional[str], slot_arg: str) -> Tuple[Option
     if color_action.strip().lower() == "fl-trio":
         return "map", {"sunset": "fl-v2", "autumn": "fl2-v2", "light": "fl3-v2"}
     if color_action.strip().lower() == "extra-4":
-        return "map", {"vivid": "vv2-v1", "neutral": "in-v1", "clear": "sh-v1", "deep": "gr-pos"}
+        return "map", {"vivid": "vv2-v2", "neutral": "in-v2", "clear": "sh-v2", "deep": "gr-pos"}
     if color_action.strip().lower() == "modern-7":
         return "map", {
             "sunset": "fl-v2", "autumn": "fl2-v2", "light": "fl3-v2",
-            "vivid": "vv2-v1", "neutral": "in-v1", "clear": "sh-v1", "deep": "gr-pos",
+            "vivid": "vv2-v2", "neutral": "in-v2", "clear": "sh-v2", "deep": "gr-pos",
         }
     valid_presets = set(COLOR_PRESETS.keys()) | {"restore", "status", "fl-trio", "extra-4", "modern-7"}
     if "=" in color_action:

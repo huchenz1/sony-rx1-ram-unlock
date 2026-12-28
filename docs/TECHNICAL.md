@@ -60,11 +60,16 @@ Sony-PMCA-RE's `senser` USB service mode (`054c:0336`, entered from Mass Storage
 
 *(Note: `Sepia` [enum 13] is hardcoded monochrome `mono=1` in `av-cam.bin:0x1c4150` and shares its matrix with `B&W` and Hue/Sat with `Standard`, so it is intentionally not used for color presets.)*
 
-### Quantitative `FL / FL2 / FL3` CIEDE2000 Fitting (`v2`)
-Using the bit-exact Sony α7 V `ST`, `FL`, `FL2`, `FL3` 64×64×64 LUTs from [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) (converted from DxO ProPhoto γ1.8 to true sRGB), we invert RX1's stock Standard forward chain (`M_std` + `HS_std`) and jointly optimize all 14 RX1 hardware parameters (6 free row-sum-1024 matrix entries + 8 `RGB2YCC` quadrant shears/gains) over the 24 Macbeth ColorChecker patches + 1,200 interior gamut samples:
+### Quantitative `FL / FL2 / FL3 / VV2 / IN / SH` CIEDE2000 Fitting (`v2`) & Portrait 3D-LUT (`v2`)
+Using the bit-exact Sony α7 V `ST`, `FL`, `FL2`, `FL3`, `VV2`, `IN`, `SH` 64×64×64 LUTs from [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) (converted from DxO ProPhoto γ1.8 to true sRGB), we invert RX1's stock Standard forward chain (`M_std` + `HS_std`) and jointly optimize all 14 RX1 hardware parameters (6 free row-sum-1024 matrix entries + 8 `RGB2YCC` quadrant shears/gains) over the 24 Macbeth ColorChecker patches + 1,200 interior gamut samples:
 - **`FL` (`fl-v2`)**: CC24 mean ΔE2000 `5.89 → 2.90`, 1200-gamut `9.33 → 4.16`
 - **`FL2` (`fl2-v2`)**: CC24 mean ΔE2000 `5.25 → 2.84`, 1200-gamut `8.73 → 3.27`
 - **`FL3` (`fl3-v2`)**: CC24 mean ΔE2000 `6.54 → 2.92`, 1200-gamut `8.87 → 2.93`
+- **`VV2` (`vv2-v2`)**: CC24 chroma-ΔE2000 (`kL=3.0`) `6.72 → 4.35`, 1200-gamut `5.64 → 4.04`
+- **`IN` (`in-v2`)**: CC24 chroma-ΔE2000 (`kL=3.0`) `11.67 → 5.77`, 1200-gamut `10.33 → 6.26`
+- **`SH` (`sh-v2`)**: CC24 chroma-ΔE2000 (`kL=3.0`) `9.22 → 5.79`, 1200-gamut `8.15 → 6.22`
+
+For RX1's isolated Portrait 2nd hardware `5×9×9` 3D-LUT (`0x00030006`, `PA 0x83A0839C`), **`classic-neg` (`v2`)** and **`classic-chrome` (`v2`)** are fitted directly against `classic neg_sRGB.cube` and `classic chrome_sRGB.cube` from [abpy/FujifilmCameraProfiles](https://github.com/abpy/FujifilmCameraProfiles) differenced against `provia_sRGB.cube` via Provia's inverse neutral curve (removing the linear→sRGB base lift, preserving strict `ΔCb = ΔCr = 0` on the neutral axis, with neutral `ΔY = [0, -12, +12, +24, 0]` for Classic Negative and `[0, -7, +3, +6, 0]` for Classic Chrome).
 
 All writes to `0x00030001` and `0x00030008` are coalesced into non-overlapping **4-byte-aligned** ranges preserving adjacent verified bytes, and read back on both physical (`0x8...`) and kernel-virtual (`0xC...`) addresses.
 
