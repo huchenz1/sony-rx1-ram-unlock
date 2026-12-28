@@ -740,7 +740,7 @@ def run_backup_tune(
                         out[0x3D6:0x3D8] = ws
                         out[0x3DC:0x3DE] = wl
                     if eff_extra4:
-                        for skey, pkey in (("vivid", "vv2-v2"), ("neutral", "in-v2"), ("clear", "sh-v2"), ("deep", "gr-pos")):
+                        for skey, pkey in (("vivid", "vv2-v2"), ("neutral", "in-v2"), ("clear", "sh-v2"), ("deep", "gr-pos-v2")):
                             sl = ram_tool.COLOR_SLOTS[skey]
                             if mode == "restore":
                                 out[sl.mtx_off : sl.mtx_off + 18] = sl.stock_mtx

@@ -39,7 +39,7 @@ Replaces up to 3 completely isolated Creative Style slots (**Sunset / Autumn Lea
   - **`bw-orange21`** *(offline-verified)* — Orange #21 (57.5% R / 42.5% G / 0.0% B, classic street/portrait contrast)
   - **`bw-yellow8`** *(offline-verified)* — Yellow #8 K2 (34.9% R / 62.9% G / 2.2% B, natural everyday B&W)
   - **`bw-green11`** *(offline-verified)* — Green #11 X1 (17.7% R / 75.4% G / 6.9% B, foliage separation & glowing skin)
-- Plus 4 additional isolated Creative Style slots (`--color extra-4` or `--color modern-7` for all 7 slots at once; also Route A persistable via `rx1_persist.py --extra-4`): **`Vivid` → `VV2`** (`vv2-v2`), **`Neutral` → `IN`** (`in-v2`), **`Clear` → `SH`** (`sh-v2`) — all three quantitatively fitted (`v2`) to real Sony **α7 V** `.cube` LUTs from [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) via chroma-decoupled CIEDE2000 — plus **`Deep` → `GR+`** (`gr-pos`, Ricoh GR Positive Film), with matching Simplified Chinese menu labels in `--rename-fl`!
+- Plus 4 additional isolated Creative Style slots (`--color extra-4` or `--color modern-7` for all 7 slots at once; also Route A persistable via `rx1_persist.py --extra-4`): **`Vivid` → `VV2`** (`vv2-v2`), **`Neutral` → `IN`** (`in-v2`), **`Clear` → `SH`** (`sh-v2`) — quantitatively fitted (`v2`) to real Sony **α7 V** `.cube` LUTs from [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) — plus **`Deep` → `GR+`** (`gr-pos-v2`, quantitatively fitted to `GR-II-Positive.xmp` 32³ LUT from [tokim25/gr2-positive-lightroom](https://github.com/tokim25/gr2-positive-lightroom)), with matching Simplified Chinese menu labels in `--rename-fl`!
 
 ### 3. Live In-Camera Menu Renaming (`--rename-fl`, hardware-verified)
 On Simplified Chinese UI (`string_simplifiedchinese.uxc`), dynamically resolves pages `+0x2000` & `+0x3000` via `im.elf` PGD, verifies both 4 KiB masked SHA-256 hashes, and renames **`黄昏` → `FL`**, **`红叶` → `FL2`**, **`轻淡` → `FL3`** live on the camera LCD!
@@ -181,11 +181,17 @@ python3 verify_framing.py --dir /path/to/DCIM/101MSDCF --control DSC00001 --targ
 
 To be completely transparent about where each color and IQ preset comes from:
 
-1. **Quantitatively fitted to real open-source community LUT data**:
+1. **Quantitatively fitted to real open-source community LUT data & published transfer functions**:
    - **`FL / FL2 / FL3 / VV2 / IN / SH` (`v2`)**: Fitted against real Sony **α7 V** `ST / FL / FL2 / FL3 / VV2 / IN / SH` 64×64×64 3D-LUTs from [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge). Disassembly of `av-cam.bin:0x3558cc` confirmed RX1 uses the exact same 4-quadrant `ZcTaskRGB2YCC` engine as α7 V; we inverted RX1's stock `Standard` chain and jointly optimized all 14 hardware parameters over 24 Macbeth ColorChecker patches + 1,200 gamut samples to minimize CIEDE2000 (using chroma-decoupled `kL=3.0` CIEDE2000 for `VV2 / IN / SH`).
+   - **`GR+` (`gr-pos-v2`)**: Quantitatively fitted (`CC24 chroma-ΔE2000: 4.15 → 2.81`, `1200-gamut: 6.62 → 4.02`, strict row sums = `1024`) against the decoded 32³ RGB LUT in `GR-II-Positive.xmp` from [tokim25/gr2-positive-lightroom](https://github.com/tokim25/gr2-positive-lightroom) (derived from `ahonn/GRKit`'s GR II Positive Film).
    - **Portrait 2nd Hardware `5×9×9` 3D-LUT (`classic-neg` & `classic-chrome`, `v2`)**: Quantitatively fitted against `classic neg_sRGB.cube` and `classic chrome_sRGB.cube` from [abpy/FujifilmCameraProfiles](https://github.com/abpy/FujifilmCameraProfiles), differenced against `provia_sRGB.cube` via Provia's inverse neutral tone curve to strip the linear→sRGB base lift while preserving authentic Fujifilm S-curves (`classic-neg` neutral `ΔY = [0, -12, +12, +24, 0]`, `classic-chrome` `[0, -7, +3, +6, 0]`) and strict zero neutral-axis chroma cast (`ΔCb = ΔCr = 0`).
+   - **Hardware 10-bit Filmic Tone Curves (`--tone-curve filmic`, 1024-entry `ToneTbl_Contrast`)**:
+     - `Contrast -2`: **Sony S-Cinetone** 3-piece transfer function (Matt Roberts / [colour-science/colour#978](https://github.com/colour-science/colour/issues/978), normalized over 0–100% diffuse reflectance).
+     - `Contrast -1`: **Fuji Classic Chrome** 1D neutral curve (`abpy/FujifilmCameraProfiles` vs Provia).
+     - `Contrast +1`: **Fuji Classic Negative** 1D neutral curve (`abpy/FujifilmCameraProfiles` vs Provia).
+     - `Contrast +2`: **Kodak Vision3 250D / 2383** 1D neutral print curve ([sjclijie/grmod-origin-luts](https://github.com/sjclijie/grmod-origin-luts)).
 2. **Analytical color-science modeling & RX1-native CXD4132 ISP reverse engineering** *(not extracted from other cameras' binaries)*:
-   - **`GR+` (`gr-pos`), Portrait `gr-neg`, & Filmic Tone Curves (`--tone-curve filmic`, `--bw-leica`)**: Analytically constructed in RX1's hardware 3×3 Q10 matrix (strict row sum = `1024`), `ZcTaskRGB2YCC`, `5×9×9` YCbCr 3D-LUT, and 10-bit 64-entry gamma curve space based on well-known Ricoh GR / filmic curve characteristics, anchored to RX1's stock tables.
+   - **Portrait `gr-neg` & `--bw-leica`**: Analytically constructed in RX1's `5×9×9` YCbCr 3D-LUT and 10-bit B&W gamma curve space, anchored to RX1's stock tables.
    - **Global `5×9×9` 3D-LUT (`rolloff / modern / modern-v2`)**: Modeled on Sony S-Cinetone highlight chroma roll-off (`Y=192/256`), modern Sony A7 IV / A7C II skin/sky/foliage direction, and `modern-v2`'s `Y=0` deep-shadow chroma neutralization.
    - **AWB (`--awb`, `--awb-tint`) & Post-Color ISP (`--nr-grain`, `--skin-protect`, `--sharpness-pro`, `--zoom-sharp`, `--high-iso-chroma`, `--cnr-edge`)**: 100% reverse-engineered directly from RX1's own `av-cam.bin` and `Backup.bin` (`0x0003xxxx`) tables, tuned against modern Sony / Leica / Ricoh JPEG rendering philosophies and live hardware visual calibration.
 
@@ -193,7 +199,9 @@ To be completely transparent about where each color and IQ preset comes from:
 
 - [ma1co/Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) — Sony USB service-mode (`senser`) protocol.
 - [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) — Bit-exact Sony α7 V Creative Look (`ST`, `FL`, `FL2`, `FL3`, `VV2`, `IN`, `SH`) LUTs and `ZcTaskRGB2YCC` documentation used for quantitative CIEDE2000 fitting.
-- [abpy/FujifilmCameraProfiles](https://github.com/abpy/FujifilmCameraProfiles) — Community Fujifilm `.cube` LUTs (`Provia`, `Classic Negative`, `Classic Chrome`) used for Provia-differenced `5×9×9` 3D-LUT fitting on RX1's Portrait slot (`0x00030006`).
+- [abpy/FujifilmCameraProfiles](https://github.com/abpy/FujifilmCameraProfiles) — Community Fujifilm `.cube` LUTs (`Provia`, `Classic Negative`, `Classic Chrome`) used for Provia-differenced `5×9×9` 3D-LUT and 10-bit tone-curve fitting.
+- [tokim25/gr2-positive-lightroom](https://github.com/tokim25/gr2-positive-lightroom) — GR II Positive Film 32³ RGB LUT (`GR-II-Positive.xmp`, based on `ahonn/GRKit`) used for `GR+` (`gr-pos-v2`) CIEDE2000 fitting.
+- [sjclijie/grmod-origin-luts](https://github.com/sjclijie/grmod-origin-luts) & [colour-science/colour#978](https://github.com/colour-science/colour/issues/978) — Kodak Vision3 250D/2383 `.cube` LUT and Matt Roberts' Sony S-Cinetone transfer function used for `--tone-curve filmic`.
 
 ## License
 

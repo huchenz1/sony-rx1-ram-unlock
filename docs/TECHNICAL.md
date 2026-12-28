@@ -68,8 +68,15 @@ Using the bit-exact Sony α7 V `ST`, `FL`, `FL2`, `FL3`, `VV2`, `IN`, `SH` 64×6
 - **`VV2` (`vv2-v2`)**: CC24 chroma-ΔE2000 (`kL=3.0`) `6.72 → 4.35`, 1200-gamut `5.64 → 4.04`
 - **`IN` (`in-v2`)**: CC24 chroma-ΔE2000 (`kL=3.0`) `11.67 → 5.77`, 1200-gamut `10.33 → 6.26`
 - **`SH` (`sh-v2`)**: CC24 chroma-ΔE2000 (`kL=3.0`) `9.22 → 5.79`, 1200-gamut `8.15 → 6.22`
+- **`GR+` (`gr-pos-v2`)**: Fitted against the decoded 32³ RGB LUT in `GR-II-Positive.xmp` ([tokim25/gr2-positive-lightroom](https://github.com/tokim25/gr2-positive-lightroom)): CC24 chroma-ΔE2000 (`kL=3.0`) `4.15 → 2.81`, 1200-gamut `6.62 → 4.02`
 
 For RX1's isolated Portrait 2nd hardware `5×9×9` 3D-LUT (`0x00030006`, `PA 0x83A0839C`), **`classic-neg` (`v2`)** and **`classic-chrome` (`v2`)** are fitted directly against `classic neg_sRGB.cube` and `classic chrome_sRGB.cube` from [abpy/FujifilmCameraProfiles](https://github.com/abpy/FujifilmCameraProfiles) differenced against `provia_sRGB.cube` via Provia's inverse neutral curve (removing the linear→sRGB base lift, preserving strict `ΔCb = ΔCr = 0` on the neutral axis, with neutral `ΔY = [0, -12, +12, +24, 0]` for Classic Negative and `[0, -7, +3, +6, 0]` for Classic Chrome).
+
+For RX1's 1024-entry 10-bit `ToneTbl_Contrast` (`--tone-curve filmic`, `PA 0x8395E796..0x83960F95`), the four selectable slots use:
+- **`Contrast -2` (`scinetone`)**: Sony S-Cinetone 3-piece transfer function (Matt Roberts / [colour-science/colour#978](https://github.com/colour-science/colour/issues/978), normalized over 0–100% diffuse reflectance).
+- **`Contrast -1` (`classic-chrome`)**: Fuji Classic Chrome 1D neutral curve (`abpy/FujifilmCameraProfiles` vs Provia).
+- **`Contrast +1` (`classic-neg`)**: Fuji Classic Negative 1D neutral curve (`abpy/FujifilmCameraProfiles` vs Provia).
+- **`Contrast +2` (`vision3-250d`)**: Kodak Vision3 250D / 2383 1D neutral print curve ([sjclijie/grmod-origin-luts](https://github.com/sjclijie/grmod-origin-luts)).
 
 All writes to `0x00030001` and `0x00030008` are coalesced into non-overlapping **4-byte-aligned** ranges preserving adjacent verified bytes, and read back on both physical (`0x8...`) and kernel-virtual (`0xC...`) addresses.
 

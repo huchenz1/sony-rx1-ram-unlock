@@ -39,7 +39,7 @@
   - **`bw-orange21`** *（离线已验证）* — 橙镜 #21（57.5% R / 42.5% G / 0.0% B，经典街头/人像反差）
   - **`bw-yellow8`** *（离线已验证）* — 黄镜 #8 K2（34.9% R / 62.9% G / 2.2% B，日常自然黑白影调）
   - **`bw-green11`** *（离线已验证）* — 绿镜 #11 X1（17.7% R / 75.4% G / 6.9% B，植被层次与通透肤色）
-- 另新增 **4 个独占隔离创意风格槽位**（`--color extra-4` 或 `--color modern-7` 一次写满 7 个槽位，且支持 `rx1_persist.py --extra-4` 路线 A 永久固化）：**`生动` → `VV2`**（`vv2-v2`）、**`中性` → `IN`**（`in-v2`）、**`清澈` → `SH`**（`sh-v2`）——这三套均已升级为基于 [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) 索尼 **α7 V** 真实 `.cube` LUT 的色度解耦 CIEDE2000 量化拟合（`v2`），外加 **`深色` → `GR+`**（`gr-pos` 理光 GR 正片），并在 `--rename-fl` 中同步支持对应简体中文菜单改名！
+- 另新增 **4 个独占隔离创意风格槽位**（`--color extra-4` 或 `--color modern-7` 一次写满 7 个槽位，且支持 `rx1_persist.py --extra-4` 路线 A 永久固化）：**`生动` → `VV2`**（`vv2-v2`）、**`中性` → `IN`**（`in-v2`）、**`清澈` → `SH`**（`sh-v2`，均基于 [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) 索尼 **α7 V** 真实 `.cube` LUT 量化拟合），以及 **`深色` → `GR+`**（`gr-pos-v2`，基于 [tokim25/gr2-positive-lightroom](https://github.com/tokim25/gr2-positive-lightroom) `GR-II-Positive.xmp` 32³ LUT 量化拟合），并在 `--rename-fl` 中同步支持对应简体中文菜单改名！
 
 ### 3. 机内简体中文菜单实时改名（`--rename-fl`，真机已验证）
 通过 `im.elf` 页表动态定位 `string_simplifiedchinese.uxc` 的 `+0x2000` 与 `+0x3000` 页并校验 4 KiB 掩码 SHA-256，在 RAM 中原地将菜单文字 **`黄昏` → `FL`**、**`红叶` → `FL2`**、**`轻淡` → `FL3`**！
@@ -160,11 +160,17 @@ sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --verify-and-activate --nf
 
 为了完全透明地说明本项目各项色彩与画质调优的依据：
 
-1. **基于真实开源社区 LUT 数据做量化数学拟合的**：
+1. **基于真实开源社区 LUT 数据与公开传递函数做量化拟合的**：
    - **`FL / FL2 / FL3 / VV2 / IN / SH`（`v2`）**：参考 GitHub 开源项目 [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) 里的索尼 **α7 V** 原厂 `ST / FL / FL2 / FL3 / VV2 / IN / SH` 64×64×64 3D-LUT。经反编译 `av-cam.bin:0x3558cc` 确认 RX1 使用与 α7 V 相同的 4 象限 `ZcTaskRGB2YCC` 引擎后，以 RX1 原厂 `Standard` 为基准反演，在 24 色 Macbeth 色卡 + 1200 色域采样点上做 CIEDE2000 最小化联合优化（其中 `VV2 / IN / SH` 采用色度解耦 `kL=3.0` CIEDE2000 拟合）。
+   - **`GR+`（`gr-pos-v2`）**：解码 [tokim25/gr2-positive-lightroom](https://github.com/tokim25/gr2-positive-lightroom) 的 `GR-II-Positive.xmp`（源自 `ahonn/GRKit` 的理光 GR II 正片 32³ RGB LUT），以 RX1 原厂 `Standard` 为基准做 CIEDE2000 量化拟合（CC24 色度 ΔE2000 `4.15 → 2.81`，1200 色域 `6.62 → 4.02`，矩阵行和严格 `= 1024`）。
    - **肖像独立第二张硬件 `5×9×9` 3D-LUT（`classic-neg` 与 `classic-chrome`，`v2`）**：基于 [abpy/FujifilmCameraProfiles](https://github.com/abpy/FujifilmCameraProfiles) 的 `classic neg_sRGB.cube` 与 `classic chrome_sRGB.cube` 做相对 `provia_sRGB.cube` 的差分映射（经 Provia 逆灰阶曲线消除线性→sRGB 基础提亮），在严格保持灰阶零偏色（`ΔCb = ΔCr = 0`）的同时保留真实富士 S 曲线（`classic-neg` 灰阶 `ΔY = [0, -12, +12, +24, 0]`，`classic-chrome` `[0, -7, +3, +6, 0]`）。
+   - **硬件 10-bit 电影感影调曲线（`--tone-curve filmic`，1024 点 `ToneTbl_Contrast`）**：
+     - `Contrast -2`：**Sony S-Cinetone** 官方白皮书三段式传递函数（Matt Roberts / [colour-science/colour#978](https://github.com/colour-science/colour/issues/978)，0–100% 漫反射率归一化）。
+     - `Contrast -1`：**Fuji Classic Chrome** 实测 1D 灰阶曲线（`abpy/FujifilmCameraProfiles` 相对 Provia）。
+     - `Contrast +1`：**Fuji Classic Negative** 实测 1D 灰阶曲线（`abpy/FujifilmCameraProfiles` 相对 Provia）。
+     - `Contrast +2`：**Kodak Vision3 250D / 2383** 电影印片 1D 曲线（[sjclijie/grmod-origin-luts](https://github.com/sjclijie/grmod-origin-luts)）。
 2. **基于 RX1 自身固件逆向 + 现代色彩科学工程建模的** *（并非从其他相机固件二进制提取）*：
-   - **`GR+`（`gr-pos`）、肖像 `gr-neg` 与电影感 10-bit 影调曲线（`--tone-curve filmic`、`--bw-leica`）**：锚定 RX1 原厂色彩表与 64 点 Gamma 曲线，在 RX1 硬件 3×3 Q10 矩阵（严守行和 = 1024）、`ZcTaskRGB2YCC` 与 `5×9×9` YCbCr 3D-LUT 空间中数学解析构建。
+   - **肖像 `gr-neg` 与 `--bw-leica`**：锚定 RX1 原厂色彩表与黑白 Gamma 曲线，在 RX1 `5×9×9` YCbCr 3D-LUT 与 10-bit 曲线空间中数学解析构建。
    - **全局 `5×9×9` 3D-LUT（`rolloff / modern / modern-v2`）**：参考索尼 S-Cinetone 高光色度滚落原理（`Y=192/256` 平滑退饱和）、现代索尼 A7 IV / A7C II 肤色/天空/植被色彩方向，以及 `modern-v2` 的 `Y=0` 极暗部去偏色纯黑净化。
    - **自动白平衡（`--awb`、`--awb-tint`）与底层画质 ISP（`--nr-grain`、`--skin-protect`、`--sharpness-pro`、`--zoom-sharp`、`--high-iso-chroma`、`--cnr-edge`）**：100% 逆向自 RX1 自身的 `av-cam.bin` 与 `Backup.bin` (`0x0003xxxx`) 硬件参数表，对照现代索尼 / 徕卡 / 理光的直出画质理念并结合真机实拍目视校准调优。
 
@@ -172,5 +178,7 @@ sudo python3 rx1_persist.py --pmca-dir ./Sony-PMCA-RE --verify-and-activate --nf
 
 - 感谢 [ma1co/Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) 提供索尼 `senser` 服务模式协议。
 - 感谢 [751K/sony-look-bridge](https://github.com/751K/sony-look-bridge) 开源逐位复现的索尼 α7 V `ST / FL / FL2 / FL3 / VV2 / IN / SH` 创意外观 LUT 与 `ZcTaskRGB2YCC` 管线文档。
-- 感谢 [abpy/FujifilmCameraProfiles](https://github.com/abpy/FujifilmCameraProfiles) 开源的富士 `Provia / Classic Negative / Classic Chrome` `.cube` LUT，用于肖像槽位独立 `5×9×9` 3D-LUT（`0x00030006`）差分量化拟合。
+- 感谢 [abpy/FujifilmCameraProfiles](https://github.com/abpy/FujifilmCameraProfiles) 开源的富士 `Provia / Classic Negative / Classic Chrome` `.cube` LUT，用于肖像槽位独立 `5×9×9` 3D-LUT（`0x00030006`）与 10-bit 影调曲线量化拟合。
+- 感谢 [tokim25/gr2-positive-lightroom](https://github.com/tokim25/gr2-positive-lightroom)（源自 `ahonn/GRKit`）开源的 GR II 正片 32³ LUT，用于 `GR+`（`gr-pos-v2`）量化拟合。
+- 感谢 [sjclijie/grmod-origin-luts](https://github.com/sjclijie/grmod-origin-luts) 与 [colour-science/colour#978](https://github.com/colour-science/colour/issues/978)（Matt Roberts），提供 Kodak Vision3 250D/2383 `.cube` LUT 与 Sony S-Cinetone 传递函数公式。
 - 本项目采用 [MIT License](LICENSE) 开源。

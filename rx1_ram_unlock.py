@@ -433,11 +433,26 @@ def portrait_lut_transform(cur: bytes, target_key: str) -> Tuple[str, bytes]:
 
 # Hardware 10-bit Filmic Tone Curves (ToneTbl_Contrast @ PA 0x8395DF96..0x83961795, FL3 pair7, B&W pair4)
 TONE_CONTRAST_SLOTS: Tuple[Tuple[str, int, str, str], ...] = (
-    ("portra",      0x8395E796, "3097b814823c0fe2a5cb9da9445bcff9dc513bd333811e564f02e00ee16a6598", "Contrast -2: Kodak Portra / DR200 soft highlight shoulder"),
-    ("classic-neg", 0x8395EF96, "b8985922f1f4607961f62dfebeddc474ba3f06559365c0d5fb36a128692f9fb3", "Contrast -1: Fuji Classic Neg matte-toe + soft shoulder"),
-    ("leica",       0x8395FF96, "821f98743232dceee379bd5a6ad339d5b7b28708b452f2c7da18500926607ded", "Contrast +1: Leica Q3/M11 crisp mid micro-contrast + gentle shoulder"),
-    ("scinetone",   0x83960796, "14979fff0ba59f137ec41d3bfa518fb48995613df1df6970b3fb19b4a6a36bb5", "Contrast +2: Sony S-Cinetone deep blacks + smooth roll-off"),
+    ("scinetone",      0x8395E796, "3097b814823c0fe2a5cb9da9445bcff9dc513bd333811e564f02e00ee16a6598", "Contrast -2: Sony S-Cinetone (whitepaper 3-piece log highlight roll-off, colour-science#978)"),
+    ("classic-chrome", 0x8395EF96, "b8985922f1f4607961f62dfebeddc474ba3f06559365c0d5fb36a128692f9fb3", "Contrast -1: Fuji Classic Chrome (vs Provia sRGB .cube, abpy/FujifilmCameraProfiles)"),
+    ("classic-neg",    0x8395FF96, "821f98743232dceee379bd5a6ad339d5b7b28708b452f2c7da18500926607ded", "Contrast +1: Fuji Classic Negative (vs Provia sRGB .cube, abpy/FujifilmCameraProfiles)"),
+    ("vision3-250d",   0x83960796, "14979fff0ba59f137ec41d3bfa518fb48995613df1df6970b3fb19b4a6a36bb5", "Contrast +2: Kodak Vision3 250D / 2383 print (sjclijie/grmod-origin-luts)"),
 )
+# 33-knot 10-bit (0..1023) neutral 1D transfer curves extracted from open-source community .cube LUTs
+TONE_CURVE_KNOTS_33: Dict[str, Tuple[int, ...]] = {
+    "classic-chrome": (
+        0, 14, 40, 71, 103, 135, 168, 201, 235, 270, 305, 339, 373, 409, 444, 480,
+        517, 554, 590, 625, 659, 691, 723, 754, 784, 815, 845, 875, 905, 935, 964, 993, 1023,
+    ),
+    "classic-neg": (
+        10, 29, 51, 79, 107, 134, 161, 190, 219, 252, 286, 324, 363, 407, 452, 498,
+        546, 593, 638, 682, 724, 762, 797, 829, 859, 885, 910, 931, 952, 971, 989, 1002, 1023,
+    ),
+    "vision3-250d": (
+        4, 11, 26, 57, 100, 140, 186, 228, 276, 312, 353, 394, 432, 476, 510, 550,
+        592, 626, 668, 701, 738, 772, 804, 840, 864, 894, 913, 940, 957, 976, 994, 1009, 1023,
+    ),
+}
 GAMMA_FL3_PAIRS: Tuple[Tuple[int, int, str], ...] = (
     (0x8394BDC2, 0x83945D26, "643b8d224f8fa60cd470b96c738800c523cc0fa773c896a257e961f96768430d"),
     (0x83953E92, 0x8394DDF6, "521bdbdd0bce5ff157bbb92f27922ba281735f9a79ff2c9de811d6733caacb82"),
@@ -453,26 +468,37 @@ GAMMA_BW_PAIRS: Tuple[Tuple[int, str], ...] = (
 def make_filmic_tone_curve(mode: str) -> bytes:
     """Generate a smooth, strictly monotonic 1024-entry 10-bit (0..1023) hardware tone curve."""
     out = []
-    for i in range(1024):
-        x = i / 1023.0
-        if mode == "portra":
-            y = 0.008 + 0.992 * (x - 0.045 * math.sin(math.pi * x) * (x - 0.25) * 2.0)
-            if x > 0.65:
-                t = (x - 0.65) / 0.35
-                y -= 0.022 * (t * (1.0 - t)) * 4.0
-        elif mode == "classic-neg":
-            s = x - 0.055 * math.sin(2.0 * math.pi * x)
-            y = 0.018 + 0.982 * s
-        elif mode == "leica":
-            y = x - 0.050 * math.sin(2.0 * math.pi * x) * (1.0 - 0.35 * x)
-        elif mode == "scinetone":
-            y = x - 0.075 * math.sin(2.0 * math.pi * x) * (1.0 - 0.45 * x)
-        else:
-            raise ValueError(mode)
-        v = max(0, min(1023, int(round(y * 1023.0))))
-        if out and v < out[-1]:
-            v = out[-1]
-        out.append(v)
+    if mode == "scinetone":
+        # Sony S-Cinetone official whitepaper 3-piece transfer function (Matt Roberts / colour-science#978),
+        # normalized over 0..100% diffuse reflectance (L_wp = srgb_to_lin(x) * 100/211).
+        def _scine_raw(L: float) -> float:
+            if L >= 0.24962451:
+                return math.log10(max(L - 0.15158968, 1e-9)) * 0.31147377 + 1.01719286
+            if L >= 0.01762172:
+                return (L ** 0.37808537) * 1.53954886 - 0.20796195
+            return L * 7.17441439
+        white_norm = _scine_raw(100.0 / 211.0)
+        for i in range(1024):
+            x = i / 1023.0
+            lin = x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4
+            y = _scine_raw(lin * (100.0 / 211.0)) / white_norm
+            v = max(0, min(1023, int(round(y * 1023.0))))
+            if out and v < out[-1]:
+                v = out[-1]
+            out.append(v)
+    elif mode in TONE_CURVE_KNOTS_33:
+        knots = TONE_CURVE_KNOTS_33[mode]
+        n_seg = len(knots) - 1
+        for i in range(1024):
+            pos = (i / 1023.0) * n_seg
+            k0 = min(int(pos), n_seg - 1)
+            frac = pos - k0
+            v = max(0, min(1023, int(round(knots[k0] * (1.0 - frac) + knots[k0 + 1] * frac))))
+            if out and v < out[-1]:
+                v = out[-1]
+            out.append(v)
+    else:
+        raise ValueError(mode)
     out[-1] = 1023
     return pack("<1024H", *out)
 
@@ -938,10 +964,18 @@ COLOR_PRESETS: Dict[str, ColorPresetSpec] = {
     ),
     "gr-pos": ColorPresetSpec(
         key="gr-pos",
-        description="Ricoh GR Positive Film look: deep cobalt blues, rich caramel reds/oranges, restrained olive greens (row sums = 1024).",
+        description="Ricoh GR Positive Film v1 (legacy analytic model, row sums = 1024).",
         mtx=pack("<9h", 1492, -456, -12, -56, 1424, -344, 44, -264, 1244),
         hs_still=bytes.fromhex("d2c6e6c4daf0e0e6061ed02800000000fc08d4f400000000"),
         hs_movie=bytes.fromhex("d2c6e6c4daf0e0e6061ed02800000000fc08d4f400000000"),
+        camera_tips="Recommended in-slot tweaks: Contrast +1 or +2, Sharpness 0, DRO Lv1..Lv2.",
+    ),
+    "gr-pos-v2": ColorPresetSpec(
+        key="gr-pos-v2",
+        description="Ricoh GR II Positive Film v2 — quantitatively fitted via CIEDE2000 to tokim25/gr2-positive-lightroom GR-II-Positive.xmp 32^3 LUT (CC24 chroma-ΔE2000 4.15->2.81, 1200-gamut 6.62->4.02, row sums = 1024).",
+        mtx=pack("<9h", 1448, -204, -220, 19, 1320, -315, -33, 392, 665),
+        hs_still=bytes.fromhex("d3ceedc3d9e5d3cf021bd61402fa0b040406dafa09f108f3"),
+        hs_movie=bytes.fromhex("d3ceedc3d9e5d3cf021bd61402fa0b040406dafa09f108f3"),
         camera_tips="Recommended in-slot tweaks: Contrast +1 or +2, Sharpness 0, DRO Lv1..Lv2.",
     ),
 }
@@ -1242,11 +1276,11 @@ def parse_color_spec(color_action: Optional[str], slot_arg: str) -> Tuple[Option
     if color_action.strip().lower() == "fl-trio":
         return "map", {"sunset": "fl-v2", "autumn": "fl2-v2", "light": "fl3-v2"}
     if color_action.strip().lower() == "extra-4":
-        return "map", {"vivid": "vv2-v2", "neutral": "in-v2", "clear": "sh-v2", "deep": "gr-pos"}
+        return "map", {"vivid": "vv2-v2", "neutral": "in-v2", "clear": "sh-v2", "deep": "gr-pos-v2"}
     if color_action.strip().lower() == "modern-7":
         return "map", {
             "sunset": "fl-v2", "autumn": "fl2-v2", "light": "fl3-v2",
-            "vivid": "vv2-v2", "neutral": "in-v2", "clear": "sh-v2", "deep": "gr-pos",
+            "vivid": "vv2-v2", "neutral": "in-v2", "clear": "sh-v2", "deep": "gr-pos-v2",
         }
     valid_presets = set(COLOR_PRESETS.keys()) | {"restore", "status", "fl-trio", "extra-4", "modern-7"}
     if "=" in color_action:
@@ -2760,10 +2794,10 @@ def run_tone_curve(cam, mode: str, tone_curve: Optional[str]) -> int:
     print(
         "SUCCESS (tone-curve): installed 4 selectable 10-bit filmic curves + calibrated FL3 Base Gamma!\n"
         "  Dial Contrast in-camera (0 = stock linear):\n"
-        "    Contrast -2 = Kodak Portra / DR200 soft highlight shoulder\n"
-        "    Contrast -1 = Fuji Classic Neg matte-toe + soft shoulder\n"
-        "    Contrast +1 = Leica Q3/M11 crisp mid micro-contrast + gentle shoulder\n"
-        "    Contrast +2 = Sony S-Cinetone deep clean blacks + smooth roll-off",
+        "    Contrast -2 = Sony S-Cinetone (whitepaper 3-piece log highlight roll-off)\n"
+        "    Contrast -1 = Fuji Classic Chrome (abpy/FujifilmCameraProfiles vs Provia)\n"
+        "    Contrast +1 = Fuji Classic Negative (abpy/FujifilmCameraProfiles vs Provia)\n"
+        "    Contrast +2 = Kodak Vision3 250D / 2383 print (sjclijie/grmod-origin-luts)",
         flush=True,
     )
     return 0
