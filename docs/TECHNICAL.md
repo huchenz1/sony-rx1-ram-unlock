@@ -3,7 +3,7 @@
 ## 1. Memory Architecture & Safety Model
 
 The original Sony DSC-RX1 runs a dual-domain architecture on CXD4132 (BIONZ):
-- **Linux application domain (`im.elf`)**: Loads `libObj.so` (`0x40044000`), `libMWF.so` (`0x411e0000`), `libSysDef.so` (`0x41bc8000`), and the active UI language resource (`string_simplifiedchinese.uxc` at `0x44498000`). Its ARM L1/L2 page table (PGD) resides at physical `0x82be2000` (stable across WARMBOOT cycles).
+- **Linux application domain (`im.elf`)**: Loads `libObj.so` (`0x40044000`), `libMWF.so` (`0x411e0000`), `libSysDef.so` (`0x41bc8000`), and the active UI language resource. The physical ARM page table (PGD) and the virtual address of the language resource vary across builds (see sections 3 and 4).
 - **AV / RTOS domain (`av-cam.bin`)**: Direct 1:1 mapped at `VA 0xc3431000` (`PA 0x83431000`), with live AV settings at `0xc3a025a4` and `Backup.bin` ISP color tables at `0xc3a0709c` (`0x00030001`) and `0xc3a08d9c` (`0x00030008`).
 
 Sony-PMCA-RE's `senser` USB service mode (`054c:0336`, entered from Mass Storage `054c:052c`) exposes `MemoryDump` read/write primitives over physical (`0x8...`) and kernel-virtual (`0xC...`) RAM without touching NAND flash.
@@ -91,9 +91,13 @@ All writes to `0x00030001` and `0x00030008` are coalesced into non-overlapping *
 
 ## 4. Live Simplified Chinese UI String Renaming (`--rename-fl`)
 
-`string_simplifiedchinese.uxc` is mapped into `im.elf` at `VA 0x44498000` (magic `b"uxc\x07"`). Because each 2-character Chinese Creative Style name occupies 6 UTF-8 bytes + null terminator, `"FL"`, `"FL2"`, and `"FL3"` fit in place with zero structural shifts:
-- Page `+0x2000` (`VA 0x4449a000`): `0xe066` `轻淡` (`+0x940`) → `FL3`, `0xe069` `黄昏` (`+0x964`) → `FL`, `0xe06a`/`0xe06e` `红叶` (`+0x970`, `+0x9a4`) → `FL2`.
-- Page `+0x3000` (`VA 0x4449b000`): `0xe149` `黄昏` (`+0x364`, active Creative Style menu entry) → `FL`.
+After resolving the `im.elf` PGD, `--rename-fl` checks two known virtual addresses for `string_simplifiedchinese.uxc`: `0x44498000` (CN2) and `0x448C8000` (observed on `0080812110`, PGD `0x82400000`). Exactly one must start with `b"uxc\x07"`. Both pages at that base must pass the existing masked 4 KiB SHA-256 checks, and all ten strings must match their stock or renamed bytes before any label write.
+
+The `0080812110` mapping was verified by replaying captured pages offline. On-camera label display is still unconfirmed for this build. To check the mapping alone, select Simplified Chinese and run with `--feature none --rename-fl --dry-run`.
+
+Each two-character name occupies six UTF-8 bytes plus a null terminator. The new labels fit in place. Examples relative to the detected base:
+- Page `+0x2000`: `0xe066` `轻淡` (`+0x940`) → `FL3`, `0xe069` `黄昏` (`+0x964`) → `FL`, `0xe06a`/`0xe06e` `红叶` (`+0x970`, `+0x9a4`) → `FL2`.
+- Page `+0x3000`: `0xe149` `黄昏` (`+0x364`, active Creative Style menu entry) → `FL`.
 
 ---
 
