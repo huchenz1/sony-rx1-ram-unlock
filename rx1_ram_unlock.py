@@ -64,6 +64,16 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 PAGE_SIZE = 0x1000
 DEFAULT_PGD_PHYS = 0x82BE2000
+# Verified im.elf ARM PGD physical addresses across DSC-RX1 Ver.1.00 regional builds:
+# 0x82BE2000 (CN2 2013-08-28), 0x82BEC000 (J1 2012-12-18), 0x82400000 (E38 / 0080812110 2012-12-18)
+KNOWN_PGD_CANDIDATES: Tuple[int, ...] = (0x82BE2000, 0x82BEC000, 0x82400000)
+
+# Masked SHA-256 of bytes [0x130:0x1000] (3,792B) of the two libObj.so pages for verified -0x130 2012-build layout
+# when the preceding virtual page (0xCF2000 / 0xCF5000) is unmapped in live RAM (e.g., E38 / 0080812110).
+LIBOBJ_SHIFT_TAIL_FINGERPRINTS: Dict[int, str] = {
+    0xCF3000: "f288be54448999cf43d19a4c3ced91efece29c1b6b854ef53e37a86e6477d573",
+    0xCF6000: "02b64c1342ffd248d480de649ba123a38e511076fcd8666748c3e1d917c456ee",
+}
 
 # Fixed ELF load bases in im.elf on DSC-RX1 firmware 1.00
 LIBOBJ_VA = 0x40044000
@@ -80,10 +90,10 @@ COLOR_TABLES: Tuple[Tuple[str, int, int], ...] = (
     ("0x00030008", 0xC3A08D9C, 0x83A08D9C),
 )
 
-# Exact masked 1536-byte SHA-256 of stock 0x00030001 & 0x00030008 (all 7 isolated CS slots + AWB 0x3ee..0x3ff + Portrait LUT 0x2f1 + High-ISO Chroma 0x3d6..0x3d7/0x3dc..0x3dd zeroed)
+# Exact masked 1536-byte SHA-256 of stock 0x00030001 & 0x00030008 (all 8 isolated CS slots incl. Portrait + AWB 0x3ee..0x3ff + Portrait LUT 0x2f1 + High-ISO Chroma 0x3d6..0x3d7/0x3dc..0x3dd zeroed)
 COLOR_TABLE_MASKED_SHA256: Dict[str, str] = {
-    "0x00030001": "b80a6ab983dee2a75f98faf975a40f604e3b1a98d9648a593a8d4d4e552c3eef",
-    "0x00030008": "b80a6ab983dee2a75f98faf975a40f604e3b1a98d9648a593a8d4d4e552c3eef",
+    "0x00030001": "8fba5a043b8ec94863877758746729986dd1491fbb0446c6566a9d3324c63b81",
+    "0x00030008": "8fba5a043b8ec94863877758746729986dd1491fbb0446c6566a9d3324c63b81",
 }
 
 # High-ISO global chroma retention (0x00030001/08 +0x3D6..+0x3D7 Still, +0x3DC..+0x3DD Live View; 0x10 = 1.00x)
@@ -823,6 +833,17 @@ COLOR_SLOTS: Dict[str, ColorSlotSpec] = {
         stock_hs_still=bytes.fromhex("ddb4f4b0d3efd6dc0228d63a02fa0d01060cd10008f117f5"),
         stock_hs_movie=bytes.fromhex("f1cc0fc4d3edd7d90527d93702fb0c030d07daf908f116f4"),
     ),
+    "portrait": ColorSlotSpec(
+        key="portrait",
+        display_name="Portrait / 肖像 (Enum 4, isolated)",
+        enum_id=4,
+        mtx_off=0x07E,
+        hs_still_off=0x148,
+        hs_movie_off=0x1F0,
+        stock_mtx=pack("<9h", 1386, -371, 9, -2, 1376, -350, 102, -293, 1215),
+        stock_hs_still=bytes.fromhex("c0cee2b0dceee0dc101dd436fef309fa0d15cf120fea14f8"),
+        stock_hs_movie=bytes.fromhex("d6e3ffc1dbece1d9141cd94405fb0f02190fd60d10ea13f7"),
+    ),
 }
 
 COLOR_PRESETS: Dict[str, ColorPresetSpec] = {
@@ -978,6 +999,14 @@ COLOR_PRESETS: Dict[str, ColorPresetSpec] = {
         hs_movie=bytes.fromhex("d3ceedc3d9e5d3cf021bd61402fa0b040406dafa09f108f3"),
         camera_tips="Recommended in-slot tweaks: Contrast +1 or +2, Sharpness 0, DRO Lv1..Lv2.",
     ),
+    "classic-neg": ColorPresetSpec(
+        key="classic-neg",
+        description="Fuji Classic Negative v2 (P/A/S/M Creative Style slot, e.g. Portrait) — quantitatively fitted via CIEDE2000 to abpy/FujifilmCameraProfiles classic_neg vs Provia .cube (CC24 chroma-ΔE2000 6.36->2.56, 1200-gamut 9.34->3.12, row sums = 1024).",
+        mtx=pack("<9h", 1525, -896, 395, 75, 886, 63, -145, 282, 887),
+        hs_still=bytes.fromhex("d6c3e8c7d9efd7d3021bd61402fa0b040406dafa09f108f3"),
+        hs_movie=bytes.fromhex("d6c3e8c7d9efd7d3021bd61402fa0b040406dafa09f108f3"),
+        camera_tips="Recommended in-slot tweaks: Contrast +1 (Classic Neg curve), Sharpness -1, DRO Lv2..Lv3.",
+    ),
 }
 
 # Hidden Picture Profile live color engine (AV 0x4066 @ 0x83A026E0..0x83A02707):
@@ -1105,6 +1134,47 @@ def identify_color_slot(mtx: bytes, hs_still: bytes, hs_movie: bytes, slot: Colo
     return "CUSTOM"
 
 
+def resolve_im_pgd(cam, pgd_phys: int) -> Tuple[ArmPgdWalker, int]:
+    """Resolve and verify im.elf's ARM PGD across DSC-RX1 v1.00 regional builds (CN2/J1/E38/0080812110)."""
+    candidates = [pgd_phys]
+    if pgd_phys == DEFAULT_PGD_PHYS:
+        for cand in KNOWN_PGD_CANDIDATES:
+            if cand not in candidates:
+                candidates.append(cand)
+    last_err = ""
+    for cand in candidates:
+        print(f"Checking im.elf ARM page table @ {cand:#010x} ...", flush=True)
+        pgd = ArmPgdWalker(cam, cand)
+        ok = True
+        resolved: List[Tuple[str, int, int]] = []
+        for name, va in (("libObj.so", LIBOBJ_VA), ("libMWF.so", LIBMWF_VA), ("libSysDef.so", LIBSYSDEF_VA)):
+            try:
+                pa, pte = pgd.va2pa(va)
+                if pa is None:
+                    last_err = f"Unmapped VA {va:#010x} ({name}, pte={pte:#x})"
+                    ok = False
+                    break
+                hdr = cam.readMemory(pa, 4)
+                if hdr != b"\x7fELF":
+                    last_err = f"{name} @ {va:#010x} -> PA {pa:#010x} did not start with ELF header (got {hdr!r})"
+                    ok = False
+                    break
+                resolved.append((name, va, pa))
+            except Exception as exc:
+                last_err = f"{name} @ {va:#010x}: {exc}"
+                ok = False
+                break
+        if ok:
+            for name, va, pa in resolved:
+                print(f"  {name:14s} VA {va:#010x} -> PA {pa:#010x} (ELF OK)", flush=True)
+            return pgd, cand
+        print(f"  -> not a match ({last_err})", flush=True)
+    raise SystemExit(
+        f"ABORT: could not verify im.elf ARM page table across candidates {[hex(c) for c in candidates]} ({last_err}).\n"
+        "This tool is strictly for Sony DSC-RX1 firmware 1.00. Nothing was written."
+    )
+
+
 def run_feature_patches(cam, mode: str, pgd_phys: int, selected_features: Set[str]) -> int:
     """Verify & apply/restore pure-data libSysDef.so / libObj.so feature words."""
     if not selected_features:
@@ -1123,29 +1193,36 @@ def run_feature_patches(cam, mode: str, pgd_phys: int, selected_features: Set[st
         if pk in touched_page_keys:
             page_all_words.setdefault(pk, []).append(pw)
 
-    print(f"Checking im.elf ARM page table @ {pgd_phys:#010x} ...", flush=True)
-    pgd = ArmPgdWalker(cam, pgd_phys)
-    for name, va in (("libObj.so", LIBOBJ_VA), ("libMWF.so", LIBMWF_VA), ("libSysDef.so", LIBSYSDEF_VA)):
-        hdr = pgd.read_va(va, 4)
-        pa, _ = pgd.va2pa(va)
-        if hdr != b"\x7fELF":
-            raise SystemExit(
-                f"ABORT: {name} @ {va:#010x} did not start with ELF header (got {hdr!r}).\n"
-                "This tool is strictly for Sony DSC-RX1 firmware 1.00. Nothing was written."
-            )
-        print(f"  {name:14s} VA {va:#010x} -> PA {pa:#010x} (ELF OK)", flush=True)
+    pgd, _pgd_used = resolve_im_pgd(cam, pgd_phys)
+
+    # Detect verified libObj.so layout: 0 (CN2 2013-08-28) or -0x130 (J1/E38/0080812110 2012-12-18).
+    # libSysDef.so is always unshifted (0).
+    obj_shift = 0
+    if any(pk[0] == "libObj.so" for pk in touched_page_keys):
+        probe_pw = next(pw for pw in ALL_PATCHES if pw.module == "libObj.so")
+        pa0, _ = pgd.va2pa(probe_pw.va)
+        cur0 = unpack_from("<I", cam.readMemory(pa0, 4), 0)[0] if pa0 is not None else None
+        if cur0 not in (probe_pw.stock, probe_pw.patched):
+            pa_sh, _ = pgd.va2pa(probe_pw.va - 0x130)
+            cur_sh = unpack_from("<I", cam.readMemory(pa_sh, 4), 0)[0] if pa_sh is not None else None
+            if cur_sh in (probe_pw.stock, probe_pw.patched):
+                obj_shift = -0x130
+                print("  Detected 2012-build libObj.so layout (-0x130 shift; libSysDef.so unshifted).", flush=True)
 
     # Resolve physical addresses for all words on touched pages
     word_pa: Dict[Tuple[str, int], int] = {}
     page_pa_map: Dict[Tuple[str, int], int] = {}
     for pk, words in sorted(page_all_words.items()):
+        shift = obj_shift if pk[0] == "libObj.so" else 0
         for pw in words:
-            pa, pte = pgd.va2pa(pw.va)
+            eff_va = pw.va + shift
+            eff_off = pw.file_off + shift
+            pa, pte = pgd.va2pa(eff_va)
             if pa is None:
-                raise SystemExit(f"ABORT: {pw.label} VA {pw.va:#x} is unmapped (pte={pte:#x}). Nothing written.")
-            if (pa & 0xFFF) != (pw.file_off & 0xFFF):
+                raise SystemExit(f"ABORT: {pw.label} VA {eff_va:#x} is unmapped (pte={pte:#x}). Nothing written.")
+            if (pa & 0xFFF) != (eff_off & 0xFFF):
                 raise SystemExit(
-                    f"ABORT: page-offset mismatch for {pw.label}: PA {pa:#x} vs file_off {pw.file_off:#x}. Nothing written."
+                    f"ABORT: page-offset mismatch for {pw.label}: PA {pa:#x} vs file_off {eff_off:#x}. Nothing written."
                 )
             word_pa[(pw.module, pw.file_off)] = pa
             ppa = pa & ~(PAGE_SIZE - 1)
@@ -1162,30 +1239,68 @@ def run_feature_patches(cam, mode: str, pgd_phys: int, selected_features: Set[st
     cur_values: Dict[Tuple[str, int], int] = {}
     for pk in sorted(touched_page_keys):
         mod, file_page = pk
+        shift = obj_shift if mod == "libObj.so" else 0
         page_pa = page_pa_map[pk]
         expected_sha = PAGE_FINGERPRINTS[pk]
         live = bytearray(cam.readMemory(page_pa, PAGE_SIZE))
 
-        for pw in page_all_words[pk]:
-            off = pw.file_off & 0xFFF
-            cur = unpack_from("<I", live, off)[0]
-            cur_values[(pw.module, pw.file_off)] = cur
-            if cur not in (pw.stock, pw.patched):
+        if shift == 0:
+            for pw in page_all_words[pk]:
+                off = pw.file_off & 0xFFF
+                cur = unpack_from("<I", live, off)[0]
+                cur_values[(pw.module, pw.file_off)] = cur
+                if cur not in (pw.stock, pw.patched):
+                    raise SystemExit(
+                        f"ABORT: unexpected word {cur:#010x} at PA {word_pa[(pw.module, pw.file_off)]:#010x} ({pw.label}); "
+                        f"expected stock {pw.stock:#010x} or patched {pw.patched:#010x}. Nothing written."
+                    )
+                live[off:off + 4] = b"\x00\x00\x00\x00"
+            actual_sha = hashlib.sha256(live).hexdigest()
+            if actual_sha != expected_sha:
                 raise SystemExit(
-                    f"ABORT: unexpected word {cur:#010x} at PA {word_pa[(pw.module, pw.file_off)]:#010x} ({pw.label}); "
-                    f"expected stock {pw.stock:#010x} or patched {pw.patched:#010x}. Nothing written."
+                    f"ABORT: 4 KiB page SHA-256 mismatch at PA {page_pa:#010x} ({mod} +{file_page:#x})!\n"
+                    f"  expected: {expected_sha}\n"
+                    f"  actual:   {actual_sha}\n"
+                    "Refusing to write (firmware version or memory mapping differs). Nothing was written."
                 )
-            live[off:off + 4] = b"\x00\x00\x00\x00"
-
-        actual_sha = hashlib.sha256(live).hexdigest()
-        if actual_sha != expected_sha:
-            raise SystemExit(
-                f"ABORT: 4 KiB page SHA-256 mismatch at PA {page_pa:#010x} ({mod} +{file_page:#x})!\n"
-                f"  expected: {expected_sha}\n"
-                f"  actual:   {actual_sha}\n"
-                "Refusing to write (firmware version or memory mapping differs). Nothing was written."
-            )
-        print(f"  OK  {mod:12s} page +{file_page:#08x} @ PA {page_pa:#010x} (sha256 {actual_sha[:16]}...)", flush=True)
+            print(f"  OK  {mod:12s} page +{file_page:#08x} @ PA {page_pa:#010x} (sha256 {actual_sha[:16]}...)", flush=True)
+        else:
+            # Verified -0x130 shifted libObj.so window: check all target words on live page,
+            # then verify full 4 KiB window (if preceding page is mapped) or full 3,792B mapped tail [0x000:0xED0].
+            for pw in page_all_words[pk]:
+                off = (pw.file_off + shift) & 0xFFF
+                cur = unpack_from("<I", live, off)[0]
+                cur_values[(pw.module, pw.file_off)] = cur
+                if cur not in (pw.stock, pw.patched):
+                    raise SystemExit(
+                        f"ABORT: unexpected shifted word {cur:#010x} at PA {word_pa[(pw.module, pw.file_off)]:#010x} ({pw.label}); "
+                        f"expected stock {pw.stock:#010x} or patched {pw.patched:#010x}. Nothing written."
+                    )
+                live[off:off + 4] = b"\x00\x00\x00\x00"
+            prev_pa, _ = pgd.va2pa(LIBOBJ_VA + file_page - PAGE_SIZE)
+            if prev_pa is not None:
+                prev_page = cam.readMemory(prev_pa, PAGE_SIZE)
+                win = prev_page[PAGE_SIZE - 0x130 :] + bytes(live[: PAGE_SIZE - 0x130])
+                actual_sha = hashlib.sha256(win).hexdigest()
+                if actual_sha != expected_sha:
+                    raise SystemExit(
+                        f"ABORT: shifted 4 KiB window SHA-256 mismatch at PA {page_pa:#010x} ({mod} +{file_page - 0x130:#x})!\n"
+                        f"  expected: {expected_sha}\n"
+                        f"  actual:   {actual_sha}\n"
+                        "Nothing was written."
+                    )
+                print(f"  OK  {mod:12s} shifted +{file_page - 0x130:#08x} @ PA {page_pa:#010x} (full 4KiB sha256 {actual_sha[:16]}...)", flush=True)
+            else:
+                tail_sha = hashlib.sha256(bytes(live[: PAGE_SIZE - 0x130])).hexdigest()
+                want_tail = LIBOBJ_SHIFT_TAIL_FINGERPRINTS[file_page]
+                if tail_sha != want_tail:
+                    raise SystemExit(
+                        f"ABORT: shifted 3792B page-tail SHA-256 mismatch at PA {page_pa:#010x} ({mod} +{file_page:#x})!\n"
+                        f"  expected: {want_tail}\n"
+                        f"  actual:   {tail_sha}\n"
+                        "Nothing was written."
+                    )
+                print(f"  OK  {mod:12s} shifted +{file_page:#08x} @ PA {page_pa:#010x} (3792B tail sha256 {tail_sha[:16]}...)", flush=True)
 
     # Build write plan for selected words (+ auto-heal legacy v1.0 feat 0x384 back to stock if needed)
     print(f"\nSelected target words ({len(selected_words)} words):", flush=True)
@@ -1497,7 +1612,7 @@ def run_uxc_rename(cam, mode: str, pgd_phys: int, rename_fl: bool) -> int:
         return 0
 
     print("\nVerifying Simplified Chinese UXC string resource in live RAM ...", flush=True)
-    pgd = ArmPgdWalker(cam, pgd_phys)
+    pgd, _ = resolve_im_pgd(cam, pgd_phys)
     hdr_pa, _ = pgd.va2pa(UXC_ZH_VA)
     if hdr_pa is None:
         raise SystemExit(
@@ -2207,17 +2322,24 @@ def run_video_bitrate(cam, mode: str, video_bitrate: Optional[str]) -> int:
     eff_mode = "status" if video_bitrate == "status" else mode
     target_key = "stock" if (eff_mode == "restore" or video_bitrate == "restore") else video_bitrate
 
-    avchd_pq = bytearray(read_aligned(cam, VIDEO_AVCHD_PQ_PA, VIDEO_TBL_SIZE))
-    mp4_pq = bytearray(read_aligned(cam, VIDEO_MP4_PQ_PA, VIDEO_TBL_SIZE))
-    mp4_fr = bytearray(read_aligned(cam, VIDEO_MP4_FR_PA, VIDEO_TBL_SIZE))
-    s1, s2, s3 = _mask_video_tables(avchd_pq, mp4_pq, mp4_fr)
-    if (
-        s1 != VIDEO_AVCHD_PQ_MASKED_SHA256
-        or s2 != VIDEO_MP4_PQ_MASKED_SHA256
-        or s3 != VIDEO_MP4_FR_MASKED_SHA256
-    ):
+    vid_shift = None
+    for cand_shift in (0, 0x18):
+        avchd_pq = bytearray(read_aligned(cam, VIDEO_AVCHD_PQ_PA + cand_shift, VIDEO_TBL_SIZE))
+        mp4_pq = bytearray(read_aligned(cam, VIDEO_MP4_PQ_PA + cand_shift, VIDEO_TBL_SIZE))
+        mp4_fr = bytearray(read_aligned(cam, VIDEO_MP4_FR_PA + cand_shift, VIDEO_TBL_SIZE))
+        s1, s2, s3 = _mask_video_tables(avchd_pq, mp4_pq, mp4_fr)
+        if (
+            s1 == VIDEO_AVCHD_PQ_MASKED_SHA256
+            and s2 == VIDEO_MP4_PQ_MASKED_SHA256
+            and s3 == VIDEO_MP4_FR_MASKED_SHA256
+        ):
+            vid_shift = cand_shift
+            if cand_shift != 0:
+                print(f"  Detected 2012-build video bitrate table offset (+{cand_shift:#x}).", flush=True)
+            break
+    if vid_shift is None:
         raise SystemExit(
-            f"ABORT: AV RAM video bitrate table SHA-256 mismatch!\n"
+            f"ABORT: AV RAM video bitrate table SHA-256 mismatch (checked +0x0 and +0x18)!\n"
             f"  AVCHD_PQ={s1[:16]} MP4_PQ={s2[:16]} MP4_FR={s3[:16]}. Nothing written."
         )
 
@@ -2250,9 +2372,9 @@ def run_video_bitrate(cam, mode: str, video_bitrate: Optional[str]) -> int:
         mp4_fr[off + 20 : off + 36] = hrd_bytes
 
     for label, pa, buf in (
-        ("AVCHD_PQ", VIDEO_AVCHD_PQ_PA, bytes(avchd_pq)),
-        ("MP4_PQ", VIDEO_MP4_PQ_PA, bytes(mp4_pq)),
-        ("MP4_FR", VIDEO_MP4_FR_PA, bytes(mp4_fr)),
+        ("AVCHD_PQ", VIDEO_AVCHD_PQ_PA + vid_shift, bytes(avchd_pq)),
+        ("MP4_PQ", VIDEO_MP4_PQ_PA + vid_shift, bytes(mp4_pq)),
+        ("MP4_FR", VIDEO_MP4_FR_PA + vid_shift, bytes(mp4_fr)),
     ):
         kv = pa - 0x80000000 + 0xC0000000
         cam.writeMemory(pa, buf)
@@ -2732,7 +2854,8 @@ def run_portrait_lut(cam, mode: str, portrait_lut: Optional[str]) -> int:
     cam.writeMemory(LUT3D_DIRTY_PA, bytes(dirty_w))
     print(
         f"SUCCESS (portrait-lut): applied '{target_key}' (+0x2F1={want_sel:#04x}) — {wdesc}.\n"
-        f"  Switch Creative Style to 'Portrait' (肖像) to activate! Standard / FL / FL2 / FL3 remain untouched.",
+        f"  Turn the Mode Dial to SCN -> Portrait (场景选择: 人像) to activate this 5x9x9 3D-LUT!\n"
+        f"  (In P/A/S/M Creative Style 'Portrait', RX1 shares 3D-LUT #0; use --color portrait=classic-neg for P/A/S/M.)",
         flush=True,
     )
     return 0
@@ -3114,7 +3237,7 @@ def main() -> int:
     parser.add_argument(
         "--portrait-lut",
         choices=("classic-neg", "gr-neg", "classic-chrome", "stock", "status"),
-        help="Bind Portrait slot to 2nd hardware 5x9x9 3D-LUT 0x00030006 (classic-neg, gr-neg, classic-chrome, stock).",
+        help="Bind SCN -> Portrait mode to 2nd hardware 5x9x9 3D-LUT 0x00030006 (+0x2F1=0x02; for P/A/S/M Portrait CS use --color portrait=classic-neg).",
     )
     parser.add_argument(
         "--tone-curve",

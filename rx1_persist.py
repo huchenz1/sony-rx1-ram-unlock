@@ -1074,7 +1074,7 @@ def main() -> int:
     ap.add_argument("--high-iso-chroma", choices=("vivid", "balanced", "stock"), help="Route A: persist High-ISO Night Chroma Retention (0x00030001/08 +0x3D6/+0x3DC) to Backup.bin.")
     ap.add_argument("--skin-protect", choices=("on", "stock"), help="Route A: persist hardware skin-tone NR protection (nr_sk sk_on in 0x0003001b/13) to Backup.bin.")
     ap.add_argument("--extra-4", action="store_true", help="Route A: persist 4 extra modern Creative Looks (Vivid->VV2, Neutral->IN, Clear->SH, Deep->GR+) to Backup.bin.")
-    ap.add_argument("--portrait-lut", choices=("classic-neg", "gr-neg", "classic-chrome", "stock"), help="Route A: persist Portrait-exclusive 2nd 3D-LUT (0x00030006 + +0x2F1=0x02) to Backup.bin.")
+    ap.add_argument("--portrait-lut", choices=("classic-neg", "gr-neg", "classic-chrome", "stock"), help="Route A: persist SCN -> Portrait 2nd 3D-LUT (0x00030006 + +0x2F1=0x02) to Backup.bin.")
     ap.add_argument("--i-understand-no-button-recovery", action="store_true", help="Required safety acknowledgment for Route C NAND writes.")
 
     g = ap.add_mutually_exclusive_group(required=True)
