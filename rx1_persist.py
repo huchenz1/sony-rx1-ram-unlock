@@ -518,6 +518,7 @@ def run_backup_tune(
     skin_protect: Optional[str] = None,
     extra_4: bool = False,
     cnr_edge: Optional[str] = None,
+    portrait_color: Optional[str] = None,
 ) -> int:
     """Route A (Backup.bin only, zero nflasha8 touch): persist/restore AWB, tint, rec-limit, NR grain, sharpness, 3D-LUT, & Portrait 2nd 3D-LUT."""
     from pmca.commands.usb import updaterShellCommand
@@ -531,8 +532,8 @@ def run_backup_tune(
             live: Dict[int, bytes] = {}
             targets: Dict[int, bytes] = {}
 
-            any_explicit = any((awb, awb_tint, rec_limit, nr_grain, sharpness_pro, lut3d, portrait_lut, apc_base, zoom_sharp, high_iso_chroma, skin_protect, extra_4, cnr_edge))
-            need_t1 = bool(awb or portrait_lut or high_iso_chroma or extra_4) or (mode in ("status", "restore") and not any_explicit)
+            any_explicit = any((awb, awb_tint, rec_limit, nr_grain, sharpness_pro, lut3d, portrait_lut, apc_base, zoom_sharp, high_iso_chroma, skin_protect, extra_4, cnr_edge, portrait_color))
+            need_t1 = bool(awb or portrait_lut or high_iso_chroma or extra_4 or portrait_color) or (mode in ("status", "restore") and not any_explicit)
             need_t0 = bool(awb or awb_tint) or (mode in ("status", "restore") and not any_explicit)
             need_rec = bool(rec_limit) or (mode in ("status", "restore") and not any_explicit)
             need_nr = bool(nr_grain or skin_protect) or (mode in ("status", "restore") and not any_explicit)
@@ -713,6 +714,7 @@ def run_backup_tune(
             eff_skin = "stock" if (mode == "restore" and (skin_protect or not any_explicit)) else skin_protect
             eff_extra4 = extra_4 or (mode == "restore" and not any_explicit)
             eff_cnr = "stock" if (mode == "restore" and (cnr_edge or not any_explicit)) else cnr_edge
+            eff_pcolor = "stock" if (mode == "restore" and (portrait_color or not any_explicit)) else portrait_color
 
             if eff_zsharp:
                 wsp, wnm, _ = ram_tool.ZOOM_SHARP_PRESETS[eff_zsharp]
@@ -726,7 +728,7 @@ def run_backup_tune(
                 oa[0x86] = oa[0x8B] = ram_tool.APC_LEVELS[eff_apc]
                 targets[0x0003000C] = bytes(oa)
 
-            if eff_awb or eff_plut or eff_hichroma or eff_extra4:
+            if eff_awb or eff_plut or eff_hichroma or eff_extra4 or eff_pcolor:
                 for bkid in BK_TARGET_IDS:
                     out = bytearray(live[bkid])
                     if eff_awb:
@@ -751,6 +753,17 @@ def run_backup_tune(
                                 out[sl.mtx_off : sl.mtx_off + 18] = pr.mtx
                                 out[sl.hs_still_off : sl.hs_still_off + 24] = pr.hs_still
                                 out[sl.hs_movie_off : sl.hs_movie_off + 24] = pr.hs_movie
+                    if eff_pcolor:
+                        sl = ram_tool.COLOR_SLOTS["portrait"]
+                        if eff_pcolor == "stock":
+                            out[sl.mtx_off : sl.mtx_off + 18] = sl.stock_mtx
+                            out[sl.hs_still_off : sl.hs_still_off + 24] = sl.stock_hs_still
+                            out[sl.hs_movie_off : sl.hs_movie_off + 24] = sl.stock_hs_movie
+                        else:
+                            pr = ram_tool.COLOR_PRESETS[eff_pcolor]
+                            out[sl.mtx_off : sl.mtx_off + 18] = pr.mtx
+                            out[sl.hs_still_off : sl.hs_still_off + 24] = pr.hs_still
+                            out[sl.hs_movie_off : sl.hs_movie_off + 24] = pr.hs_movie
                     targets[bkid] = bytes(out)
 
             if eff_awb or eff_tint:
@@ -1075,6 +1088,7 @@ def main() -> int:
     ap.add_argument("--skin-protect", choices=("on", "stock"), help="Route A: persist hardware skin-tone NR protection (nr_sk sk_on in 0x0003001b/13) to Backup.bin.")
     ap.add_argument("--extra-4", action="store_true", help="Route A: persist 4 extra modern Creative Looks (Vivid->VV2, Neutral->IN, Clear->SH, Deep->GR+) to Backup.bin.")
     ap.add_argument("--portrait-lut", choices=("classic-neg", "gr-neg", "classic-chrome", "stock"), help="Route A: persist SCN -> Portrait 2nd 3D-LUT (0x00030006 + +0x2F1=0x02) to Backup.bin.")
+    ap.add_argument("--portrait-color", choices=("classic-neg", "stock"), help="Route A: persist P/A/S/M Portrait Creative Style color (classic-neg or stock) to Backup.bin.")
     ap.add_argument("--i-understand-no-button-recovery", action="store_true", help="Required safety acknowledgment for Route C NAND writes.")
 
     g = ap.add_mutually_exclusive_group(required=True)
@@ -1099,13 +1113,13 @@ def main() -> int:
         mode = "status" if args.status else ("restore" if args.restore else "apply")
         return run_backup_colors_only(mode, args.driver, args.backup_dir)
 
-    if args.awb or args.awb_tint or args.rec_limit or args.nr_grain or args.sharpness_pro or args.lut3d or args.portrait_lut or args.apc_base or args.zoom_sharp or args.high_iso_chroma or args.skin_protect or args.extra_4 or args.cnr_edge:
+    if args.awb or args.awb_tint or args.rec_limit or args.nr_grain or args.sharpness_pro or args.lut3d or args.portrait_lut or args.apc_base or args.zoom_sharp or args.high_iso_chroma or args.skin_protect or args.extra_4 or args.cnr_edge or args.portrait_color:
         if args.probe or args.stage or args.verify_and_activate:
-            raise SystemExit("ERROR: --awb/--awb-tint/--rec-limit/--nr-grain/--sharpness-pro/--lut3d/--portrait-lut/--cnr-edge are Route A (Backup.bin only); use --apply, --restore, or --status.")
+            raise SystemExit("ERROR: --awb/--awb-tint/--rec-limit/--nr-grain/--sharpness-pro/--lut3d/--portrait-lut/--portrait-color/--cnr-edge are Route A (Backup.bin only); use --apply, --restore, or --status.")
         mode = "status" if args.status else ("restore" if args.restore else "apply")
         return run_backup_tune(
             mode, args.driver, args.backup_dir, args.awb, args.awb_tint, args.rec_limit,
-            args.nr_grain, args.sharpness_pro, args.lut3d, args.portrait_lut, args.apc_base, args.zoom_sharp, args.high_iso_chroma, args.skin_protect, args.extra_4, args.cnr_edge,
+            args.nr_grain, args.sharpness_pro, args.lut3d, args.portrait_lut, args.apc_base, args.zoom_sharp, args.high_iso_chroma, args.skin_protect, args.extra_4, args.cnr_edge, args.portrait_color,
         )
 
     if args.status or args.apply:
