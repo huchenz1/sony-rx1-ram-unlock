@@ -596,7 +596,7 @@ def build_pline_bytes(pts: Tuple[Tuple[int, int, int], ...]) -> bytes:
     return pack("<H20H20H20H20H20H", len(pts), *av, *nd, *tv, *agc, *sm)
 
 # Live Simplified Chinese UI string resource (string_simplifiedchinese.uxc mapped in im.elf)
-UXC_ZH_VA = 0x44498000
+UXC_ZH_VA_CANDIDATES: Tuple[int, ...] = (0x44498000, 0x448C8000)  # CN2, 0080812110
 UXC_ZH_PAGES: Dict[int, str] = {
     0x2000: "426919d23dfc2865186b0a127c4b78ffb1a4e02a9ae3cff6912bf604ea03e231",
     0x3000: "9c511838964b94b0cdb0f39d2c459b0ff87c2829dc0765aa60d0ef190f4d7943",
@@ -1613,20 +1613,35 @@ def run_uxc_rename(cam, mode: str, pgd_phys: int, rename_fl: bool) -> int:
 
     print("\nVerifying Simplified Chinese UXC string resource in live RAM ...", flush=True)
     pgd, _ = resolve_im_pgd(cam, pgd_phys)
-    hdr_pa, _ = pgd.va2pa(UXC_ZH_VA)
-    if hdr_pa is None:
+    # PGD alone does not identify the language mapping. Require a unique
+    # UXC header, then validate both pages relative to that same base.
+    matches = []
+    for va in UXC_ZH_VA_CANDIDATES:
+        hdr_pa, _ = pgd.va2pa(va)
+        if hdr_pa is None:
+            print(f"  UXC candidate VA {va:#010x} is unmapped.", flush=True)
+            continue
+        hdr = cam.readMemory(hdr_pa, 4)
+        if len(hdr) != 4:
+            raise SystemExit(f"ABORT: incomplete UXC header read at VA {va:#010x}. No labels written.")
+        if hdr == b"uxc\x07":
+            matches.append(va)
+        else:
+            print(f"  UXC candidate VA {va:#010x} -> PA {hdr_pa:#010x}: header mismatch ({hdr!r}).", flush=True)
+    if not matches:
         raise SystemExit(
-            f"ABORT: Simplified Chinese UXC not mapped at {UXC_ZH_VA:#x} "
-            "(is the camera UI language set to Simplified Chinese?). Nothing written."
+            "ABORT: no UXC header at any known address "
+            "(is the camera UI language set to Simplified Chinese?). No labels written."
         )
-    hdr = cam.readMemory(hdr_pa, 4)
-    if hdr != b"uxc\x07":
-        raise SystemExit(f"ABORT: UXC header mismatch @ PA {hdr_pa:#010x} (got {hdr!r}, want b'uxc\\x07'). Nothing written.")
+    if len(matches) > 1:
+        raise SystemExit(f"ABORT: ambiguous UXC headers at {[hex(va) for va in matches]}. No labels written.")
+    uxc_va = matches[0]
+    print(f"  UXC header at VA {uxc_va:#010x}", flush=True)
 
     # Verify all target UXC pages BEFORE writing a single byte
     page_live: Dict[int, Tuple[int, bytearray, bytearray]] = {}
     for page_off, expected_sha in sorted(UXC_ZH_PAGES.items()):
-        page_va = UXC_ZH_VA + page_off
+        page_va = uxc_va + page_off
         page_pa, _ = pgd.va2pa(page_va)
         if page_pa is None:
             raise SystemExit(f"ABORT: UXC page +{page_off:#x} (VA {page_va:#x}) is unmapped. Nothing written.")
