@@ -41,6 +41,22 @@ Sony-PMCA-RE's `senser` USB service mode (`054c:0336`, entered from Mass Storage
 | **`auto-framing`** | 4 | `0x3f6`, `0x3f8` | `0x9868` | Auto Portrait Framing in `RAW+JPEG` |
 | **`date-stamp`** | 2 | *(none)* | `0x970a` | Removes `RAW+JPEG` conflict gate on Retro Date Stamp |
 
+### Optional verification for paired zoom on product `0080812110`
+
+To reproduce the checks for this DSC-RX1 1.00 layout, use your own unmodified `libObj.so` and start in USB Mass Storage mode. Keep the library and all captures private.
+
+```sh
+python3 rx1_ram_unlock.py --layout-0080812110 "$LIBOBJ" --feature teleconverter,ciz --dry-run
+```
+
+The option requires an explicit action and the zoom pair alone. Each feature selects 12 words; six overlap, giving 18 distinct words on ten pages. `--status` and `--dry-run` are read-only. Use the same pair for `--apply` and `--restore`. The latter targets stock values. Back up the original state separately; an interrupted write can leave a partial change.
+
+- Live sessions verify model, product code and firmware before service mode. The library digest, PGD `0x82400000`, three ELF header pages and the ordered list of 18 address/value triples must match the measured layout.
+- Each `libObj.so` target page is compared with the verified file after normalizing known stock/patched words. If the preceding page is unmapped, the live 3,792-byte digest must pass and the file supplies the missing 304-byte prefix for the full shifted digest. A mapped prefix must match the file. Every target word comes from live memory.
+- Before writing, the tool rechecks all ten mappings and both RAM aliases. A legacy `0x384` change stops this operation. Each write is checked immediately, then all ten pages are compared with the expected result. Without `--layout-0080812110`, the existing cross-build detection and feature selection apply.
+
+An earlier implementation on one body produced the expected JPEG crops at 2× Smart Teleconverter and 1.6×, 1.7× and 2× CIZ. All six decoded ARWs retained the wider field. This port was checked against the recorded writes and full-page readback offline. RAW-only behavior is unchanged.
+
 ---
 
 ## 3. AV RAM Hardware ISP Color Pipeline (`0x00030001` / `0x00030008`)

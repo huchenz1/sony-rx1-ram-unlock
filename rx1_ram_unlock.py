@@ -14,10 +14,10 @@ Supported RAW+JPEG pure-data features (--feature):
                                     (multi-frame HDR Painting & Rich-tone Mono stay locked)
   - picture-effect-core (12 words): 9 core DMM-0x01 single-frame Picture Effects only
                                     (excludes heavy DMM-0x11 Watercolor & Illustration)
-  - ciz                 ( 9 words): Clear Image Zoom 2x & Digital Zoom 4x in RAW+JPEG
-                                    (+3 words on top of teleconverter)
+  - ciz                 (12 words): Clear Image Zoom 2x & Digital Zoom 4x in RAW+JPEG
+                                    (+6 words on top of teleconverter)
   - soft-skin           ( 3 words): Soft Skin Effect in RAW+JPEG
-  - all                 (32 words): teleconverter + picture-effect + ciz + soft-skin
+  - all                 (35 words): teleconverter + picture-effect + ciz + soft-skin
   - none                ( 0 words): Skip libSysDef/libObj patches (for --color only)
 
 Supported AV RAM Creative Style color presets (--color, --color-slot autumn|light):
@@ -30,7 +30,7 @@ Supported AV RAM Creative Style color presets (--color, --color-slot autumn|ligh
   - restore    : Restore the target Creative Style slot(s) to exact verified stock
   - status     : Read-only verification and inspection of AV RAM color tables
 
-Safety verification (no Sony firmware files required):
+Safety verification (only --layout-0080812110 requires a private stock libObj.so):
   1. Resolves every libSysDef.so / libObj.so VA dynamically through im.elf's ARM L1/L2 page table.
   2. Verifies ELF magic headers at libSysDef.so, libMWF.so, and libObj.so.
   3. Verifies every touched 4 KiB physical page against its exact masked stock SHA-256
@@ -57,7 +57,7 @@ import os
 import sys
 import time
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from struct import pack, unpack_from
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -66,7 +66,20 @@ PAGE_SIZE = 0x1000
 DEFAULT_PGD_PHYS = 0x82BE2000
 # Verified im.elf ARM PGD physical addresses across DSC-RX1 Ver.1.00 regional builds:
 # 0x82BE2000 (CN2 2013-08-28), 0x82BEC000 (J1 2012-12-18), 0x82400000 (E38 / 0080812110 2012-12-18)
-KNOWN_PGD_CANDIDATES: Tuple[int, ...] = (0x82BE2000, 0x82BEC000, 0x82400000)
+PGD_0080812110 = 0x82400000
+LIBOBJ_2012_SHIFT = -0x130
+KNOWN_PGD_CANDIDATES: Tuple[int, ...] = (0x82BE2000, 0x82BEC000, PGD_0080812110)
+
+# Pinned to the paired RAW+JPEG zoom install on an original DSC-RX1 1.00.
+OBJ_SHA256_0080812110 = "a64ba12e3305094a021c20eb11c74148442abbd9f863511c5ffb3f1216ddeb11"
+HEADER_SHA256_0080812110 = {
+    "libObj.so": "cc8433a9e6a78f33c16796930d31b2ea6b9835f73229eec08269d62543122b30",
+    "libMWF.so": "bf87a45d52474d1c7dc3cc9f3ca1f575cdab684a2ddcee018dc972f3eb237f17",
+    "libSysDef.so": "f545d6afd1e3b2b5ef1021df82467f9fb7f8f4eba46c78f5f784c8de0e439737",
+}
+ZOOM_FEATURES = frozenset(("teleconverter", "ciz"))
+# SHA-256 over the 18 little-endian (effective VA, stock word, patched word) triples.
+ZOOM_PLAN_SHA256 = "43e3315bcb4879feb5a93683d7ef975e55fe790370d018873715f028e1241d2f"
 
 # Masked SHA-256 of bytes [0x130:0x1000] (3,792B) of the two libObj.so pages for verified -0x130 2012-build layout
 # when the preceding virtual page (0xCF2000 / 0xCF5000) is unmapped in live RAM (e.g., E38 / 0080812110).
@@ -1044,10 +1057,13 @@ class OfflineCam:
 class ArmPgdWalker:
     """Walks a 32-bit ARMv6/v7 short-descriptor L1/L2 page table."""
 
-    def __init__(self, cam, pgd_phys: int):
+    def __init__(self, cam, pgd_phys: int, *, check_tables: bool = False):
         self.cam = cam
         self.pgd_phys = pgd_phys
+        self.check_tables = check_tables
         self.pgd = cam.readMemory(pgd_phys, 0x4000)
+        if check_tables and len(self.pgd) != 0x4000:
+            raise SystemExit("ABORT: incomplete first-level page table.")
         self.l2_cache: Dict[int, bytes] = {}
 
     def va2pa(self, va: int) -> Tuple[Optional[int], int]:
@@ -1058,7 +1074,11 @@ class ArmPgdWalker:
         if kind == 1:  # Coarse page table (1 KiB L2)
             l2_base = l1 & 0xFFFFFC00
             if l2_base not in self.l2_cache:
+                if self.check_tables and not 0x80000000 <= l2_base < 0x88000000:
+                    raise SystemExit(f"ABORT: invalid second-level table address {l2_base:#x}.")
                 self.l2_cache[l2_base] = self.cam.readMemory(l2_base, 0x400)
+                if self.check_tables and len(self.l2_cache[l2_base]) != 0x400:
+                    raise SystemExit("ABORT: incomplete second-level page table.")
             pte = unpack_from("<I", self.l2_cache[l2_base], ((va >> 12) & 0xFF) * 4)[0]
             if pte & 2:  # 4 KiB small page
                 return (pte & 0xFFFFF000) | (va & 0xFFF), pte
@@ -1134,7 +1154,54 @@ def identify_color_slot(mtx: bytes, hs_still: bytes, hs_movie: bytes, slot: Colo
     return "CUSTOM"
 
 
-def resolve_im_pgd(cam, pgd_phys: int) -> Tuple[ArmPgdWalker, int]:
+@dataclass(frozen=True)
+class ZoomLayout0080812110:
+    """Extra checks for the measured 0080812110 layout, independent of PGD auto-detection."""
+
+    libobj: bytes = field(repr=False)
+
+    def __post_init__(self):
+        if hashlib.sha256(self.libobj).hexdigest() != OBJ_SHA256_0080812110:
+            raise SystemExit("ABORT: unexpected stock libObj.so for layout 0080812110.")
+
+    def check_aligned_page(self, page: int, raw: bytes, words: Sequence[PatchWord], shift: int) -> bytes:
+        """Check all 4096 live bytes, including the 304 beyond the shifted window."""
+        normalized = bytearray(raw)
+        for pw in words:
+            off = pw.file_off - page + shift
+            if not 0 <= off <= PAGE_SIZE - 4 or off % 4:
+                raise SystemExit(f"ABORT: unexpected page offset for {pw.label}.")
+            # The caller has already checked every live word against stock/patched.
+            normalized[off:off + 4] = pack("<I", pw.stock)
+        if normalized != self.libobj[page:page + PAGE_SIZE]:
+            raise SystemExit(f"ABORT: aligned libObj.so page +{page:#x} differs from the pinned file.")
+        return self.libobj[page + shift:page]
+
+
+def check_rx1_0080812110(device) -> None:
+    from pmca.usb.sony import SonyExtCmdCamera, SonyUpdaterCamera
+
+    info = SonyExtCmdCamera(device).getCameraInfo()
+    if (info.modelName, info.modelCode) != ("DSC-RX1", "0080812110"):
+        raise SystemExit("ABORT: expected a DSC-RX1, product 0080812110.")
+    updater = SonyUpdaterCamera(device)
+    updater.init()
+    if updater.getFirmwareVersion()[0] != "1.00":
+        raise SystemExit("ABORT: expected firmware 1.00.")
+    print("DSC-RX1 0080812110 firmware 1.00 verified.", flush=True)
+
+
+def verify_zoom_pages(cam, pages: Dict[int, Tuple[int, bytearray]]) -> None:
+    """Re-walk the page table and compare both aliases against the expected full pages."""
+    fresh = ArmPgdWalker(cam, PGD_0080812110, check_tables=True)
+    for va, (pa, expected) in pages.items():
+        if fresh.va2pa(va)[0] != pa:
+            raise SystemExit(f"ABORT: mapping changed for VA {va:#x}.")
+        if any(cam.readMemory(addr, PAGE_SIZE) != expected for addr in (pa, pa + 0x40000000)):
+            raise SystemExit(f"ABORT: unstable RAM page or alias mismatch at PA {pa:#x}.")
+
+
+def resolve_im_pgd(cam, pgd_phys: int, *, header_hashes: Optional[Dict[str, str]] = None) -> Tuple[ArmPgdWalker, int]:
     """Resolve and verify im.elf's ARM PGD across DSC-RX1 v1.00 regional builds (CN2/J1/E38/0080812110)."""
     candidates = [pgd_phys]
     if pgd_phys == DEFAULT_PGD_PHYS:
@@ -1144,7 +1211,7 @@ def resolve_im_pgd(cam, pgd_phys: int) -> Tuple[ArmPgdWalker, int]:
     last_err = ""
     for cand in candidates:
         print(f"Checking im.elf ARM page table @ {cand:#010x} ...", flush=True)
-        pgd = ArmPgdWalker(cam, cand)
+        pgd = ArmPgdWalker(cam, cand, check_tables=header_hashes is not None)
         ok = True
         resolved: List[Tuple[str, int, int]] = []
         for name, va in (("libObj.so", LIBOBJ_VA), ("libMWF.so", LIBMWF_VA), ("libSysDef.so", LIBSYSDEF_VA)):
@@ -1154,11 +1221,15 @@ def resolve_im_pgd(cam, pgd_phys: int) -> Tuple[ArmPgdWalker, int]:
                     last_err = f"Unmapped VA {va:#010x} ({name}, pte={pte:#x})"
                     ok = False
                     break
-                hdr = cam.readMemory(pa, 4)
-                if hdr != b"\x7fELF":
-                    last_err = f"{name} @ {va:#010x} -> PA {pa:#010x} did not start with ELF header (got {hdr!r})"
+                if header_hashes is not None and not 0x80000000 <= pa < 0x88000000:
+                    raise SystemExit(f"ABORT: invalid {name} header mapping at PA {pa:#x}.")
+                hdr = cam.readMemory(pa, PAGE_SIZE if header_hashes is not None else 4)
+                if hdr[:4] != b"\x7fELF":
+                    last_err = f"{name} @ {va:#010x} -> PA {pa:#010x} did not start with ELF header (got {hdr[:4]!r})"
                     ok = False
                     break
+                if header_hashes is not None and hashlib.sha256(hdr).hexdigest() != header_hashes[name]:
+                    raise SystemExit(f"ABORT: {name} header page SHA-256 mismatch @ PA {pa:#010x}.")
                 resolved.append((name, va, pa))
             except Exception as exc:
                 last_err = f"{name} @ {va:#010x}: {exc}"
@@ -1175,14 +1246,16 @@ def resolve_im_pgd(cam, pgd_phys: int) -> Tuple[ArmPgdWalker, int]:
     )
 
 
-def run_feature_patches(cam, mode: str, pgd_phys: int, selected_features: Set[str]) -> int:
+def run_feature_patches(cam, mode: str, pgd_phys: int, selected_features: Set[str], *,
+                        zoom_layout: Optional[ZoomLayout0080812110] = None) -> int:
     """Verify & apply/restore pure-data libSysDef.so / libObj.so feature words."""
+    if zoom_layout is not None and (selected_features != ZOOM_FEATURES or pgd_phys != PGD_0080812110):
+        raise SystemExit("ABORT: layout 0080812110 requires paired teleconverter,ciz and its verified PGD.")
     if not selected_features:
         print("Skipping libSysDef.so / libObj.so feature patches (--feature none).", flush=True)
         return 0
 
     selected_words = [pw for pw in ALL_PATCHES if not pw.legacy_cleanup_only and any(f in selected_features for f in pw.features)]
-    selected_set = {(pw.module, pw.file_off) for pw in selected_words}
     touched_page_keys = {(pw.module, pw.file_off & ~(PAGE_SIZE - 1)) for pw in selected_words}
 
     # Include ALL known PatchWords that live on any touched 4 KiB page so masked SHA-256 is invariant
@@ -1193,20 +1266,30 @@ def run_feature_patches(cam, mode: str, pgd_phys: int, selected_features: Set[st
         if pk in touched_page_keys:
             page_all_words.setdefault(pk, []).append(pw)
 
-    pgd, _pgd_used = resolve_im_pgd(cam, pgd_phys)
+    hashes = HEADER_SHA256_0080812110 if zoom_layout is not None else None
+    pgd, _pgd_used = resolve_im_pgd(cam, pgd_phys, header_hashes=hashes)
 
     # Detect verified libObj.so layout: 0 (CN2 2013-08-28) or -0x130 (J1/E38/0080812110 2012-12-18).
     # libSysDef.so is always unshifted (0).
     obj_shift = 0
-    if any(pk[0] == "libObj.so" for pk in touched_page_keys):
+    if zoom_layout is not None:
+        obj_shift = LIBOBJ_2012_SHIFT
+        triples = b"".join(
+            pack("<III", pw.va + (obj_shift if pw.module == "libObj.so" else 0), pw.stock, pw.patched)
+            for pw in selected_words
+        )
+        if len(touched_page_keys) != 10 or hashlib.sha256(triples).hexdigest() != ZOOM_PLAN_SHA256:
+            raise SystemExit("ABORT: layout 0080812110 zoom plan differs from the verified 18 words.")
+        print("  Using verified 0080812110 zoom layout (libObj.so -0x130; libSysDef.so unshifted).", flush=True)
+    elif any(pk[0] == "libObj.so" for pk in touched_page_keys):
         probe_pw = next(pw for pw in ALL_PATCHES if pw.module == "libObj.so")
         pa0, _ = pgd.va2pa(probe_pw.va)
         cur0 = unpack_from("<I", cam.readMemory(pa0, 4), 0)[0] if pa0 is not None else None
         if cur0 not in (probe_pw.stock, probe_pw.patched):
-            pa_sh, _ = pgd.va2pa(probe_pw.va - 0x130)
+            pa_sh, _ = pgd.va2pa(probe_pw.va + LIBOBJ_2012_SHIFT)
             cur_sh = unpack_from("<I", cam.readMemory(pa_sh, 4), 0)[0] if pa_sh is not None else None
             if cur_sh in (probe_pw.stock, probe_pw.patched):
-                obj_shift = -0x130
+                obj_shift = LIBOBJ_2012_SHIFT
                 print("  Detected 2012-build libObj.so layout (-0x130 shift; libSysDef.so unshifted).", flush=True)
 
     # Resolve physical addresses for all words on touched pages
@@ -1230,6 +1313,15 @@ def run_feature_patches(cam, mode: str, pgd_phys: int, selected_features: Set[st
                 raise SystemExit(f"ABORT: inconsistent PA mapping within page {pk}. Nothing written.")
             page_pa_map[pk] = ppa
 
+    snapshots: Dict[int, Tuple[int, bytearray]] = {}
+    if zoom_layout is not None:
+        headers = {pgd.va2pa(va)[0] for va in (LIBOBJ_VA, LIBMWF_VA, LIBSYSDEF_VA)}
+        targets = set(page_pa_map.values())
+        if len(headers) != 3 or len(targets) != 10 or headers & targets:
+            raise SystemExit("ABORT: duplicate zoom page mapping.")
+        if any(not 0x80000000 <= pa < 0x88000000 for pa in targets):
+            raise SystemExit("ABORT: invalid zoom page mapping.")
+
     # Cryptographic 4 KiB masked SHA-256 verification for every touched page
     print(
         f"\nVerifying {len(touched_page_keys)} unique 4 KiB RAM pages against stock SHA-256 fingerprints "
@@ -1242,7 +1334,13 @@ def run_feature_patches(cam, mode: str, pgd_phys: int, selected_features: Set[st
         shift = obj_shift if mod == "libObj.so" else 0
         page_pa = page_pa_map[pk]
         expected_sha = PAGE_FINGERPRINTS[pk]
-        live = bytearray(cam.readMemory(page_pa, PAGE_SIZE))
+        raw = cam.readMemory(page_pa, PAGE_SIZE)
+        live = bytearray(raw)
+        if zoom_layout is not None:
+            if len(raw) != PAGE_SIZE:
+                raise SystemExit(f"ABORT: short feature page at {page_pa:#x}.")
+            page_va = (page_all_words[pk][0].va + shift) & ~(PAGE_SIZE - 1)
+            snapshots[page_va] = (page_pa, bytearray(raw))
 
         if shift == 0:
             for pw in page_all_words[pk]:
@@ -1277,21 +1375,18 @@ def run_feature_patches(cam, mode: str, pgd_phys: int, selected_features: Set[st
                         f"expected stock {pw.stock:#010x} or patched {pw.patched:#010x}. Nothing written."
                     )
                 live[off:off + 4] = b"\x00\x00\x00\x00"
+            prefix = zoom_layout.check_aligned_page(file_page, raw, page_all_words[pk], shift) if zoom_layout else None
             prev_pa, _ = pgd.va2pa(LIBOBJ_VA + file_page - PAGE_SIZE)
             if prev_pa is not None:
+                if zoom_layout is not None and not 0x80000000 <= prev_pa < 0x88000000:
+                    raise SystemExit("ABORT: invalid libObj.so prefix mapping.")
                 prev_page = cam.readMemory(prev_pa, PAGE_SIZE)
-                win = prev_page[PAGE_SIZE - 0x130 :] + bytes(live[: PAGE_SIZE - 0x130])
-                actual_sha = hashlib.sha256(win).hexdigest()
-                if actual_sha != expected_sha:
-                    raise SystemExit(
-                        f"ABORT: shifted 4 KiB window SHA-256 mismatch at PA {page_pa:#010x} ({mod} +{file_page - 0x130:#x})!\n"
-                        f"  expected: {expected_sha}\n"
-                        f"  actual:   {actual_sha}\n"
-                        "Nothing was written."
-                    )
-                print(f"  OK  {mod:12s} shifted +{file_page - 0x130:#08x} @ PA {page_pa:#010x} (full 4KiB sha256 {actual_sha[:16]}...)", flush=True)
+                live_prefix = prev_page[PAGE_SIZE + shift:]
+                if prefix is not None and live_prefix != prefix:
+                    raise SystemExit(f"ABORT: live libObj.so prefix mismatch at +{file_page + shift:#x}.")
+                prefix = live_prefix
             else:
-                tail_sha = hashlib.sha256(bytes(live[: PAGE_SIZE - 0x130])).hexdigest()
+                tail_sha = hashlib.sha256(live[:PAGE_SIZE + shift]).hexdigest()
                 want_tail = LIBOBJ_SHIFT_TAIL_FINGERPRINTS[file_page]
                 if tail_sha != want_tail:
                     raise SystemExit(
@@ -1301,6 +1396,19 @@ def run_feature_patches(cam, mode: str, pgd_phys: int, selected_features: Set[st
                         "Nothing was written."
                     )
                 print(f"  OK  {mod:12s} shifted +{file_page:#08x} @ PA {page_pa:#010x} (3792B tail sha256 {tail_sha[:16]}...)", flush=True)
+                if prefix is not None:
+                    print(f"  libObj.so +{file_page + shift:#x}: 304-byte prefix from pinned file (unmapped).", flush=True)
+            if prefix is not None:
+                win = prefix + bytes(live[:PAGE_SIZE + shift])
+                actual_sha = hashlib.sha256(win).hexdigest()
+                if actual_sha != expected_sha:
+                    raise SystemExit(
+                        f"ABORT: shifted 4 KiB window SHA-256 mismatch at PA {page_pa:#010x} ({mod} +{file_page + shift:#x})!\n"
+                        f"  expected: {expected_sha}\n"
+                        f"  actual:   {actual_sha}\n"
+                        "Nothing was written."
+                    )
+                print(f"  OK  {mod:12s} shifted +{file_page + shift:#08x} @ PA {page_pa:#010x} (full 4KiB sha256 {actual_sha[:16]}...)", flush=True)
 
     # Build write plan for selected words (+ auto-heal legacy v1.0 feat 0x384 back to stock if needed)
     print(f"\nSelected target words ({len(selected_words)} words):", flush=True)
@@ -1334,6 +1442,8 @@ def run_feature_patches(cam, mode: str, pgd_phys: int, selected_features: Set[st
             pa = word_pa[key]
             cur = cur_values[key]
             if cur != pw.stock:
+                if zoom_layout is not None:
+                    raise SystemExit("ABORT: unexpected legacy patch; no automatic changes outside zoom.")
                 print(
                     f"  [LEGACY ] {pw.label:38s} PA={pa:#010x} cur={cur:#010x} -> will auto-restore to stock {pw.stock:#010x}",
                     flush=True,
@@ -1344,6 +1454,8 @@ def run_feature_patches(cam, mode: str, pgd_phys: int, selected_features: Set[st
 
     print(f"\nFeature summary: {n_patched}/{len(selected_words)} patched, {n_stock}/{len(selected_words)} stock.", flush=True)
 
+    if zoom_layout is not None:
+        verify_zoom_pages(cam, snapshots)
     if mode == "status":
         return 0
     if mode == "dry-run":
@@ -1355,9 +1467,24 @@ def run_feature_patches(cam, mode: str, pgd_phys: int, selected_features: Set[st
 
     print(f"\nWriting {len(plan)} pure-data word(s) to volatile RAM ({mode}) ...", flush=True)
     for pw, pa, val in plan:
+        if zoom_layout is not None:
+            va = pw.va + (obj_shift if pw.module == "libObj.so" else 0)
+            if ArmPgdWalker(cam, pgd_phys, check_tables=True).va2pa(va)[0] != pa:
+                raise SystemExit(f"ABORT: mapping changed for VA {va:#x}.")
+            old = cur_values[(pw.module, pw.file_off)]
+            if any(read_u32(cam, addr) != old for addr in (pa, pa + 0x40000000)):
+                raise SystemExit(f"ABORT: original zoom word changed at PA {pa:#x}.")
         cam.writeMemory(pa, pack("<I", val))
+        if zoom_layout is not None:
+            if any(read_u32(cam, addr) != val for addr in (pa, pa + 0x40000000)):
+                raise SystemExit(f"ERROR: zoom word readback mismatch at PA {pa:#x}.")
+            off = va & (PAGE_SIZE - 1)
+            snapshots[va - off][1][off:off + 4] = pack("<I", val)
         print(f"  wrote {val:#010x} @ PA {pa:#010x} ({pw.label})", flush=True)
 
+    if zoom_layout is not None:
+        verify_zoom_pages(cam, snapshots)
+        print(f"  Verified all {len(snapshots)} complete zoom pages via both aliases.", flush=True)
     print("\nVerifying physical (0x8...) and kernel-virtual (0xC...) readback:", flush=True)
     mismatches = 0
     for pw, pa, want in verify_list:
@@ -3073,8 +3200,10 @@ def verify_and_run(
     high_iso_chroma: Optional[str] = None,
     skin_protect: Optional[str] = None,
     cnr_edge: Optional[str] = None,
+    *,
+    zoom_layout: Optional[ZoomLayout0080812110] = None,
 ) -> int:
-    rc1 = run_feature_patches(cam, mode, pgd_phys, selected_features)
+    rc1 = run_feature_patches(cam, mode, pgd_phys, selected_features, zoom_layout=zoom_layout)
     rc2 = run_color_pipeline(cam, mode, color_action, color_slot)
     rc3 = run_uxc_rename(cam, mode, pgd_phys, rename_fl)
     rc4 = run_date_stamp(cam, mode, date_stamp)
@@ -3271,7 +3400,11 @@ def main() -> int:
     )
     parser.add_argument("--pmca-dir", help="Path to Sony-PMCA-RE repository (or set PMCA_DIR env var).")
     parser.add_argument("--driver", default="libusb", choices=("libusb", "auto", "native"), help="PMCA USB driver (default: libusb).")
-    parser.add_argument("--pgd", type=lambda x: int(x, 0), default=DEFAULT_PGD_PHYS, help="im.elf PGD physical address (default: 0x82be2000).")
+    mapping = parser.add_mutually_exclusive_group()
+    mapping.add_argument("--pgd", type=lambda x: int(x, 0), default=DEFAULT_PGD_PHYS, help="im.elf PGD physical address (default: 0x82be2000).")
+    mapping.add_argument("--layout-0080812110", dest="layout_obj", type=Path, metavar="LIBOBJ",
+                         help="Verify paired teleconverter,ciz against a private stock libObj.so from "
+                              "DSC-RX1 1.00 product 0080812110. Requires an explicit action.")
     parser.add_argument("--offline", type=Path, help="Run --status or --dry-run offline against an 88 MB RAM dump.")
     parser.add_argument("--apc-base", choices=tuple(APC_LEVELS),
                         help="Experimental RAM-only directional gain. base V/H at neutral: off 0, organic 1, natural 2, stock 7.")
@@ -3294,6 +3427,19 @@ def main() -> int:
 
     raw_features = args.feature if args.feature is not None else ["teleconverter"]
     selected_features = parse_features(raw_features)
+    zoom_layout = None
+    if args.layout_obj is not None:
+        allowed = {"apply", "restore", "status", "dry_run", "layout_obj", "driver", "pmca_dir", "offline", "feature"}
+        if not any((args.apply, args.restore, args.status, args.dry_run)):
+            parser.error("--layout-0080812110 requires an explicit action")
+        if selected_features != ZOOM_FEATURES or any(
+            v != parser.get_default(k) for k, v in vars(args).items() if k not in allowed
+        ):
+            parser.error("--layout-0080812110 requires --feature teleconverter,ciz alone")
+        if not args.layout_obj.is_file() or args.layout_obj.stat().st_size != 16468000:
+            parser.error("expected the original 0080812110 libObj.so")
+        zoom_layout = ZoomLayout0080812110(args.layout_obj.read_bytes())
+        args.pgd = PGD_0080812110
 
     # If user explicitly runs `--restore --color-slot ...` without `--color`, don't touch color unless `--color` is given
     color_action = args.color
@@ -3319,6 +3465,7 @@ def main() -> int:
             args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
             args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica, args.zoom_sharp,
             args.high_iso_chroma, args.skin_protect, args.cnr_edge,
+            zoom_layout=zoom_layout,
         )
 
     find_pmca(args.pmca_dir)
@@ -3348,6 +3495,11 @@ def main() -> int:
                 "Check: 1) USB Connection = Mass Storage, 2) run with sudo on macOS, "
                 "3) unplug/replug USB cable (keep camera on) between consecutive runs."
             )
+
+        if zoom_layout is not None:
+            if not isinstance(device, SonyMscExtCmdDevice):
+                raise SystemExit("ABORT: start in mass storage mode to verify the camera identity.")
+            check_rx1_0080812110(device)
 
         if isinstance(device, SonyMscExtCmdDevice):
             auth = SonySenserAuthDevice(device.driver)
@@ -3380,6 +3532,7 @@ def main() -> int:
                 args.awb, args.awb_tint, args.rec_limit, args.video_bitrate, args.nr_grain, args.sharpness_pro, args.lut3d,
                 args.iso_auto_min_ss, args.p_line, args.portrait_lut, args.tone_curve, args.bw_leica, args.zoom_sharp,
                 args.high_iso_chroma, args.skin_protect, args.cnr_edge,
+                zoom_layout=zoom_layout,
             )
         finally:
             auth.stop()
